@@ -366,12 +366,30 @@
     }
   }
 
-  function copyButton(label, text, extraClass, onCopied) {
+  // Puts a message on the clipboard twice: as rich text with the link folded into the words,
+  // and as plain text with the full address for apps that do not paste formatting.
+  async function copyRich(html, plain) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([plain], { type: 'text/plain' }),
+      })]);
+    } catch {
+      await copyText(plain);
+    }
+  }
+
+  function escapeHtml(text) {
+    return text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  }
+
+  function copyButton(label, text, extraClass, onCopied, html) {
     const button = h('button', {
       class: 'btn sm ' + (extraClass || 'ghost'),
       type: 'button',
       onclick: async () => {
-        await copyText(text);
+        if (html) await copyRich(html, text);
+        else await copyText(text);
         if (onCopied) onCopied();
         button.textContent = t('copied');
         setTimeout(() => (button.textContent = label), 1400);
@@ -790,12 +808,17 @@
         h('h3', {}, t('privLinks')),
         h('p', { class: 'muted small' }, t('privHint')),
         h('ul', { class: 'list' }, saved.personal.map((person) => {
-          const message = t('personalMsg', { name: person.name, title: saved.title });
+          const vars = { name: person.name, title: saved.title };
+          const message = t('personalMsg', vars);
+          // The words between [ and ] become the link.
+          const html = escapeHtml(t('personalRich', vars))
+            .replace('[', `<a href="${escapeHtml(person.url)}">`)
+            .replace(']', '</a>');
           return h('li', {},
             h('span', {}, person.name),
             h('span', { class: 'row' },
               copyButton(t('copy'), message + '\n' + person.url, '',
-                () => (privStatus.textContent = t('copiedFor', { name: person.name }))),
+                () => (privStatus.textContent = t('copiedFor', { name: person.name })), html),
             ),
           );
         })),
