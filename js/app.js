@@ -204,9 +204,10 @@
       room.n.length <= MAX_PEOPLE && room.n.every((x) => typeof x === 'string') &&
       typeof room.a === 'string';
     if (!ok) throw new Error('Bad room');
-    for (const key of ['t', 'b', 'd', 'm', 'l']) {
+    for (const key of ['t', 'b', 'd', 'm', 'l', 'k']) {
       if (typeof room[key] !== 'string') room[key] = '';
     }
+    if (!Number.isFinite(room.u) || !room.k) room.u = 0;
     return room;
   }
 
@@ -281,6 +282,12 @@
     if (setup.budget) payload.b = setup.budget;
     if (setup.date) payload.d = setup.date;
     if (setup.note) payload.m = setup.note;
+    // Timed reveal: the key travels in the room link and the page holds it back until the time.
+    const revealAt = setup.reveal ? Math.floor(new Date(setup.reveal).getTime() / 1000) : NaN;
+    if (Number.isFinite(revealAt)) {
+      payload.u = revealAt;
+      payload.k = toB64(revealKey);
+    }
     const roomUrl = baseUrl() + '#r=' + encodeRoom(payload);
 
     return {
@@ -350,8 +357,15 @@
       if (when.days === 0) parts.push(t('today'));
       else if (when.days > 0) parts.push(t('daysLeft', { n: when.days }));
     }
+    const opens = room.u && new Date(room.u * 1000).toLocaleString(lang === 'uk' ? 'uk-UA' : 'en-GB', {
+      day: 'numeric',
+      month: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
     return [
       parts.length > 0 && h('p', { class: 'meta' }, parts.join(' · ')),
+      opens && h('p', { class: 'note' }, t('opensAt', { when: opens })),
       room.m && h('p', { class: 'note' }, room.m),
     ];
   }
@@ -503,7 +517,7 @@
   // ---------- Create ----------
 
   const emptyDraft = () => ({
-    title: '', budget: '', date: '', note: '', names: [], wishes: [], rules: [], noMutual: false, error: '',
+    title: '', budget: '', date: '', reveal: '', note: '', names: [], wishes: [], rules: [], noMutual: false, error: '',
   });
   let draft = emptyDraft();
 
@@ -593,6 +607,7 @@
         title: draft.title.trim() || t('brand'),
         budget: draft.budget.trim(),
         date: draft.date,
+        reveal: draft.reveal,
         note: draft.note.trim(),
         names: [...draft.names],
         wishes: draft.wishes.map((w) => w.trim()),
@@ -622,6 +637,8 @@
           field('date', 'date', { type: 'date' }),
         ),
         field('note', 'note', { placeholder: t('notePh'), maxlength: 140 }),
+        field('reveal', 'revealAt', { type: 'datetime-local' }),
+        h('p', { class: 'muted small hint' }, t('revealAtHint')),
         h('div', { class: 'label' }, t('peopleLabel')),
         h('div', { class: 'row' },
           h('div', { class: 'grow' }, nameInput),
@@ -707,7 +724,6 @@
       return viewMissing(t('damaged'));
     }
 
-    const canShare = typeof navigator.share === 'function';
     const statusLine = () => h('p', { class: 'status small', role: 'status' });
     const privStatus = statusLine();
     const roomStatus = statusLine();
@@ -733,6 +749,7 @@
         title: saved.title,
         budget: setup.budget || '',
         date: setup.date || '',
+        reveal: setup.reveal || '',
         note: setup.note || '',
         names: saved.personal.map((p) => p.name),
         wishes: saved.personal.map((_, i) => (setup.wishes && setup.wishes[i]) || ''),
@@ -752,11 +769,6 @@
           return h('li', {},
             h('span', {}, person.name),
             h('span', { class: 'row' },
-              canShare && h('button', {
-                class: 'btn sm ghost',
-                type: 'button',
-                onclick: () => navigator.share({ text: message, url: person.url }).catch(() => {}),
-              }, t('share')),
               copyButton(t('copy'), message + '\n' + person.url, '',
                 () => (privStatus.textContent = t('copiedFor', { name: person.name }))),
             ),
@@ -908,76 +920,150 @@
     );
   }
 
-  function drawCard(canvas, room, guesses, who, me) {
-    const rows = [];
-    for (let g = 0; g < room.n.length; g++) if (g !== me) rows.push(g);
+  // The guess card: the room's graph drawn on a canvas so it can be copied as a picture.
+  // With `perm` it becomes the result card: right guesses green, wrong ones red and dashed.
+  function drawCard(canvas, room, guesses, who, perm) {
+    const n = room.n.length;
     const width = 1080;
     const pad = 64;
-    const rowH = 78;
-    const top = 290;
+    const top = 250;
+    const cx = width / 2;
+    const cy = top + 385;
+    const ringR = 290;
+    const nodeR = n > 12 ? 11 : 16;
     canvas.width = width;
-    canvas.height = top + rows.length * rowH + 56;
+    canvas.height = top + 770 + (perm ? 70 : 30);
     const ctx = canvas.getContext('2d');
     const fit = (text, max) => {
       let out = text;
       while (out.length > 1 && ctx.measureText(out).width > max) out = out.slice(0, -2) + '…';
       return out;
     };
+    const valid = (g) => g !== who && guesses[g] >= 0 && guesses[g] < n && guesses[g] !== g;
 
     ctx.fillStyle = '#0b1a17';
     ctx.fillRect(0, 0, width, canvas.height);
     ctx.fillStyle = '#ff4f3a';
     ctx.fillRect(0, 0, width, 10);
     ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
+
+    let titleMax = width - pad * 2;
+    if (perm) {
+      const scored = room.n.map((_, g) => g).filter(valid);
+      const hits = scored.filter((g) => guesses[g] === perm[g]).length;
+      ctx.fillStyle = '#e8c268';
+      ctx.font = '900 96px Unbounded, sans-serif';
+      ctx.textAlign = 'right';
+      const score = hits + '/' + scored.length;
+      ctx.fillText(score, width - pad, 190);
+      titleMax -= ctx.measureText(score).width + 40;
+      ctx.textAlign = 'left';
+    }
 
     ctx.fillStyle = '#e8c268';
     ctx.font = '500 26px Unbounded, sans-serif';
-    ctx.fillText((t('brand') + ' · ' + t('cardTitle')).toUpperCase(), pad, 92);
+    ctx.fillText((t('brand') + ' · ' + t(perm ? 'cardResult' : 'cardTitle')).toUpperCase(), pad, 92);
 
     ctx.fillStyle = '#f1efe6';
     ctx.font = '700 54px Unbounded, sans-serif';
-    ctx.fillText(fit(room.t || t('brand'), width - pad * 2), pad, 168);
+    ctx.fillText(fit(room.t || t('brand'), titleMax), pad, 168);
 
     const stamp = new Date().toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-GB');
     ctx.fillStyle = '#8ba69c';
     ctx.font = '500 30px Onest, sans-serif';
     const by = who >= 0 ? t('cardBy', { name: room.n[who] }) + ' · ' : '';
-    ctx.fillText(fit(by + stamp, width - pad * 2), pad, 224);
+    ctx.fillText(fit(by + stamp, titleMax), pad, 224);
 
-    rows.forEach((g, i) => {
-      const y = top + i * rowH;
-      ctx.fillStyle = '#2f584a';
-      ctx.fillRect(pad, y - 50, width - pad * 2, 2);
-      ctx.font = '600 38px Onest, sans-serif';
-      ctx.fillStyle = '#f1efe6';
-      ctx.fillText(fit(room.n[g], 400), pad, y);
-      ctx.fillStyle = '#ff4f3a';
-      ctx.fillText('→', 500, y);
-      const known = guesses[g] >= 0 && guesses[g] < room.n.length;
-      ctx.fillStyle = known ? '#7fd1b0' : '#55736a';
-      ctx.fillText(known ? fit(room.n[guesses[g]], width - pad - 570) : '?', 570, y);
+    const points = room.n.map((_, i) => {
+      const angle = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      return { x: cx + ringR * Math.cos(angle), y: cy + ringR * Math.sin(angle), angle };
     });
+
+    ctx.lineCap = 'round';
+    for (let g = 0; g < n; g++) {
+      if (!valid(g)) continue;
+      const a = points[g];
+      const b = points[guesses[g]];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const qx = (a.x + b.x) / 2 - (dy / dist) * dist * 0.16;
+      const qy = (a.y + b.y) / 2 + (dx / dist) * dist * 0.16;
+      const trim = (p, gap) => {
+        const len = Math.hypot(qx - p.x, qy - p.y) || 1;
+        return { x: p.x + ((qx - p.x) / len) * gap, y: p.y + ((qy - p.y) / len) * gap };
+      };
+      const from = trim(a, nodeR + 6);
+      const to = trim(b, nodeR + 12);
+      const wrong = perm && guesses[g] !== perm[g];
+      const color = wrong ? '#ff4f3a' : '#7fd1b0';
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 5;
+      ctx.setLineDash(wrong ? [4, 14] : []);
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.quadraticCurveTo(qx, qy, to.x, to.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const tip = Math.atan2(to.y - qy, to.x - qx);
+      ctx.beginPath();
+      ctx.moveTo(to.x + 10 * Math.cos(tip), to.y + 10 * Math.sin(tip));
+      ctx.lineTo(to.x - 16 * Math.cos(tip - 0.5), to.y - 16 * Math.sin(tip - 0.5));
+      ctx.lineTo(to.x - 16 * Math.cos(tip + 0.5), to.y - 16 * Math.sin(tip + 0.5));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.font = '600 32px Onest, sans-serif';
+    points.forEach((p, i) => {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, nodeR, 0, Math.PI * 2);
+      ctx.fillStyle = i === who ? '#e8c268' : '#0b1a17';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = i === who ? '#e8c268' : '#f1efe6';
+      ctx.stroke();
+      const cos = Math.cos(p.angle);
+      const sin = Math.sin(p.angle);
+      const vertical = Math.abs(cos) < 0.35;
+      ctx.textAlign = vertical ? 'center' : cos > 0 ? 'left' : 'right';
+      ctx.fillStyle = i === who ? '#e8c268' : '#f1efe6';
+      ctx.fillText(
+        shorten(room.n[i], n > 12 ? 7 : 10),
+        cx + (ringR + nodeR + 18) * cos,
+        cy + (ringR + nodeR + 18) * sin + (vertical ? (sin > 0 ? 28 : -6) : 11),
+      );
+    });
+
+    if (perm) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#8ba69c';
+      ctx.font = '500 26px Onest, sans-serif';
+      ctx.fillText(t('cardLegend'), pad, canvas.height - 40);
+    }
   }
 
-  function quizSection(room) {
-    const n = room.n.length;
-    const me = store.get('me.' + room.i, -1);
-    const saved = store.get('guess.' + room.i, []);
-    const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
-    let who = me >= 0 ? me : store.get('who.' + room.i, -1);
-    if (!(who >= 0 && who < n)) who = -1;
-    // Your own row is left out: you know that answer, and the card goes to the chat.
-    const self = who;
+  function loadCardFonts(redraw) {
+    if (!document.fonts || !document.fonts.load) return;
+    Promise.all([
+      document.fonts.load('900 96px Unbounded'),
+      document.fonts.load('700 54px Unbounded'),
+      document.fonts.load('500 26px Unbounded'),
+      document.fonts.load('600 32px Onest'),
+      document.fonts.load('500 30px Onest'),
+    ]).then(redraw, () => {});
+  }
 
-    const canvas = h('canvas', { 'aria-label': t('cardH') });
+  // Copy and save buttons for a card canvas. `ready` says whether there is anything to export.
+  function cardActions(canvas, fileName, ready) {
     const status = h('p', { class: 'status small', role: 'status' });
-    const redraw = () => drawCard(canvas, room, guesses, who, self);
-    const hasGuess = () => guesses.some((r, g) => g !== self && r >= 0);
     const toBlob = () => new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
 
-    async function saveCard(messageKey) {
+    async function save(messageKey) {
       const url = URL.createObjectURL(await toBlob());
-      const link = h('a', { href: url, download: 'secret-santa-guesses.png' });
+      const link = h('a', { href: url, download: fileName });
       document.body.append(link);
       link.click();
       link.remove();
@@ -985,16 +1071,46 @@
       status.textContent = t(messageKey);
     }
 
-    async function copyCard() {
-      if (!hasGuess()) return (status.textContent = t('cardEmpty'));
+    async function copy() {
+      if (!ready()) return (status.textContent = t('cardEmpty'));
       try {
         // Passing the promise keeps the write inside the tap gesture, which Safari requires.
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]);
         status.textContent = t('cardCopied');
       } catch {
-        await saveCard('cardNoCopy');
+        await save('cardNoCopy');
       }
     }
+
+    return {
+      status,
+      buttons: h('div', { class: 'actions' },
+        h('button', { class: 'btn sm', type: 'button', onclick: copy }, t('copyCard')),
+        h('button', {
+          class: 'btn sm ghost',
+          type: 'button',
+          onclick: () => (ready() ? save('cardSaved') : (status.textContent = t('cardEmpty'))),
+        }, t('saveCard')),
+      ),
+    };
+  }
+
+  function whoAmI(room) {
+    const opened = store.get('me.' + room.i, -1);
+    const who = opened >= 0 ? opened : store.get('who.' + room.i, -1);
+    return { opened, who: who >= 0 && who < room.n.length ? who : -1 };
+  }
+
+  function quizSection(room) {
+    const n = room.n.length;
+    const { opened, who } = whoAmI(room);
+    const saved = store.get('guess.' + room.i, []);
+    const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
+
+    const canvas = h('canvas', { role: 'img', 'aria-label': t('graphFull') });
+    const redraw = () => drawCard(canvas, room, guesses, who, null);
+    const card = cardActions(canvas, 'secret-santa-guesses.png',
+      () => guesses.some((r, g) => g !== who && r >= 0));
 
     const whoSelect = h('select', {
       onchange: (e) => {
@@ -1009,25 +1125,28 @@
     whoSelect.value = String(who);
 
     redraw();
-    if (document.fonts && document.fonts.ready) {
-      Promise.all([
-        document.fonts.load('700 54px Unbounded'),
-        document.fonts.load('600 38px Onest'),
-        document.fonts.load('500 30px Onest'),
-      ]).then(redraw, () => {});
-    }
+    loadCardFonts(redraw);
 
     return h('section', {},
       h('h3', {}, t('guessH')),
       h('p', { class: 'muted small' }, t('guessHint')),
-      room.n.map((name, g) => {
-        if (g === self) return null;
+      opened < 0 && h('label', { class: 'field' }, h('span', {}, t('guessWho')), whoSelect),
+      h('div', { class: 'card-preview' }, canvas),
+      h('div', { class: 'quiz' }, room.n.map((name, g) => {
+        // Your own row stays empty: you know that answer, and the picture goes to the chat.
+        if (g === who) {
+          return h('div', { class: 'quiz-row' },
+            h('span', { class: 'giver you' }, name),
+            h('span', { class: 'arrow' }, '→'),
+            h('span', { class: 'muted' }, t('thatsYou')),
+          );
+        }
         const select = h('select', {
           'aria-label': t('givesTo', { name }),
           onchange: (e) => {
             guesses[g] = Number(e.target.value);
             store.set('guess.' + room.i, guesses);
-            status.textContent = '';
+            card.status.textContent = '';
             redraw();
           },
         },
@@ -1040,33 +1159,37 @@
           h('span', { class: 'arrow' }, '→'),
           select,
         );
-      }),
-      h('p', { class: 'muted small', style: 'margin-top:10px' }, t('guessAuto')),
-      h('div', { class: 'card-preview' },
-        h('p', { class: 'sub' }, t('cardH')),
-        me < 0 && h('label', { class: 'field' }, h('span', {}, t('guessWho')), whoSelect),
-        canvas,
-        h('div', { class: 'actions' },
-          h('button', { class: 'btn sm', type: 'button', onclick: copyCard }, t('copyCard')),
-          h('button', {
-            class: 'btn sm ghost',
-            type: 'button',
-            onclick: () => (hasGuess() ? saveCard('cardSaved') : (status.textContent = t('cardEmpty'))),
-          }, t('saveCard')),
-        ),
-        status,
-      ),
+      })),
+      h('p', { class: 'muted small' }, t('guessAuto')),
+      card.buttons,
+      card.status,
     );
   }
 
-  function viewSealed(room) {
+  function viewSealed(room, packed) {
+    const timeUp = room.u > 0 && Date.now() >= room.u * 1000;
+    const slot = h('section', {});
+    if (timeUp) {
+      slot.append(
+        h('h3', {}, t('timeUp')),
+        h('p', {}, t('timeUpP')),
+        holdButton(t('holdReveal'), async () => {
+          try {
+            const perm = Array.from(await unseal(fromB64(room.k), fromB64(room.a)));
+            if (!validPerm(perm, room.n.length)) throw new Error('Bad draw');
+            store.set('revealed.' + room.i, perm);
+            viewRevealed(room, perm);
+          } catch {
+            slot.replaceChildren(h('p', { class: 'error' }, t('damaged')));
+          }
+        }),
+      );
+    } else {
+      slot.append(h('h3', {}, t('sealedH')), h('p', { class: 'muted small' }, t('sealedP')));
+    }
     show(
       roomHeader(room, t('roomEyebrow', { people: t('people', { n: room.n.length }) })),
-      h('section', {},
-        h('h3', {}, t('sealedH')),
-        h('p', { class: 'muted small' }, t('sealedP')),
-        graph(room.n, null),
-      ),
+      slot,
       quizSection(room),
     );
   }
@@ -1074,14 +1197,26 @@
   function viewRevealed(room, perm) {
     refresh = () => viewRevealed(room, perm);
     const n = room.n.length;
-    const opened = store.get('me.' + room.i, -1);
-    const me = opened >= 0 ? opened : store.get('who.' + room.i, -1);
-    const guesses = store.get('guess.' + room.i, []);
-    const scored = [];
-    for (let g = 0; g < n; g++) {
-      if (g !== me && Number.isInteger(guesses[g]) && guesses[g] >= 0 && guesses[g] < n) scored.push(g);
+    const { who } = whoAmI(room);
+    const saved = store.get('guess.' + room.i, []);
+    const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
+    const scored = guesses.some((r, g) => g !== who && r >= 0 && r < n);
+
+    let result = null;
+    if (scored) {
+      const canvas = h('canvas', { role: 'img', 'aria-label': t('resultH') });
+      const redraw = () => drawCard(canvas, room, guesses, who, perm);
+      const card = cardActions(canvas, 'secret-santa-result.png', () => true);
+      redraw();
+      loadCardFonts(redraw);
+      result = h('section', {},
+        h('h3', {}, t('resultH')),
+        h('p', { class: 'muted small' }, t('resultHint')),
+        h('div', { class: 'card-preview' }, canvas),
+        card.buttons,
+        card.status,
+      );
     }
-    const hits = scored.filter((g) => guesses[g] === perm[g]).length;
 
     show(
       roomHeader(room, t('revealed')),
@@ -1089,23 +1224,7 @@
         h('h3', {}, t('whoGave')),
         graph(room.n, perm),
       ),
-      scored.length > 0 && h('section', {},
-        h('h3', {}, t('yourGuesses')),
-        h('div', { class: 'score' }, hits, h('small', {}, ' ' + t('of', { n: scored.length }))),
-        h('ul', { class: 'list' }, scored.map((g) => {
-          const right = guesses[g] === perm[g];
-          return h('li', {},
-            h('span', {},
-              room.n[g],
-              h('span', { class: 'arrow' }, '→'),
-              right ? null : h('span', { class: 'miss' }, room.n[guesses[g]]),
-              right ? null : ' ',
-              h('span', { class: 'hit' }, room.n[perm[g]]),
-            ));
-        })),
-        h('div', { class: 'actions' },
-          copyButton(t('copyScore'), t('scoreMsg', { title: room.t || t('brand'), hits, n: scored.length }))),
-      ),
+      result,
       h('section', {},
         h('h3', {}, t('fullList')),
         h('ul', { class: 'list' }, room.n.map((name, g) =>
@@ -1172,7 +1291,7 @@
       return params.has('pick') ? viewChoose(room, packed, perm) : viewRevealGate(room, packed, perm);
     }
 
-    viewSealed(room);
+    viewSealed(room, packed);
   }
 
   // ---------- Router ----------

@@ -442,14 +442,19 @@ path.edge { fill: none; }
 }
 
 /* Fields read as fields: filled, outlined boxes. */
-input[type="text"], input[type="date"], select {
+input[type="text"], input[type="date"], input[type="datetime-local"], select {
+  width: 100%;
+  color: var(--ink);
+  color-scheme: dark;
+  font: 500 18px/1.3 var(--body);
+  outline: none;
   min-height: 52px;
   padding: 8px 14px;
   border: 1px solid var(--field-line);
   border-radius: 6px;
   background-color: var(--field);
 }
-input[type="text"]:focus, input[type="date"]:focus, select:focus {
+input[type="text"]:focus, input[type="date"]:focus, input[type="datetime-local"]:focus, select:focus {
   border-color: var(--mint);
   box-shadow: 0 0 0 3px rgba(127, 209, 176, 0.18);
 }
@@ -484,3 +489,8 @@ input[type="text"].wish { min-height: 44px; margin-top: 8px; border: 1px dashed 
   border: 1px solid var(--field-line);
   border-radius: 10px;
 }
+
+.hint { margin: -12px 0 22px; }
+.card-preview { margin: 6px 0 18px; }
+.quiz { margin-bottom: 12px; }
+.giver.you { color: var(--gold); }
