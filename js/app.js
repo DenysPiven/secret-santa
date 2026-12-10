@@ -1260,7 +1260,36 @@
     );
   }
 
+  // The reveal link stays shut until the reveal time, or the exchange date if no time is set.
+  function revealLock(room) {
+    const locale = lang === 'uk' ? 'uk-UA' : 'en-GB';
+    if (room.u) {
+      const at = new Date(room.u * 1000);
+      return {
+        locked: Date.now() < at.getTime(),
+        when: at.toLocaleString(locale, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }),
+      };
+    }
+    const day = daysUntil(room.d);
+    if (!day) return { locked: false, when: '' };
+    return {
+      locked: day.days > 0,
+      when: day.target.toLocaleDateString(locale, { day: 'numeric', month: 'long' }),
+    };
+  }
+
   function viewRevealGate(room, perm) {
+    const lock = revealLock(room);
+    if (lock.locked) {
+      return show(
+        roomHeader(room, t('revealLink')),
+        h('section', {},
+          h('h3', {}, t('tooEarlyH')),
+          h('p', {}, t('tooEarlyP', { when: lock.when })),
+          h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#' + room.link }, t('goRoom'))),
+        ),
+      );
+    }
     show(
       roomHeader(room, t('revealLink')),
       h('section', {},
