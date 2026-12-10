@@ -921,7 +921,7 @@
       while (out.length > 1 && ctx.measureText(out).width > max) out = out.slice(0, -2) + '…';
       return out;
     };
-    const valid = (g) => g !== who && guesses[g] >= 0 && guesses[g] < n && guesses[g] !== g;
+    const valid = (g) => guesses[g] >= 0 && guesses[g] < n && guesses[g] !== g;
 
     ctx.fillStyle = '#0b1a17';
     ctx.fillRect(0, 0, width, canvas.height);
@@ -1087,7 +1087,7 @@
 
   function quizSection(room) {
     const n = room.n.length;
-    const { opened, who } = whoAmI(room);
+    const { who } = whoAmI(room);
     const saved = store.get('guess.' + room.i, []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
 
@@ -1111,19 +1111,7 @@
     const canvas = h('canvas', { role: 'img', 'aria-label': t('graphFull') });
     const redraw = () => drawCard(canvas, room, guesses, who, null);
     const card = cardActions(canvas, 'secret-santa-guesses.png',
-      () => guesses.some((r, g) => g !== who && r >= 0));
-
-    const whoSelect = h('select', {
-      onchange: (e) => {
-        store.set('who.' + room.i, Number(e.target.value));
-        keepScroll = true;
-        refresh();
-      },
-    },
-      h('option', { value: -1 }, t('choose')),
-      room.n.map((name, i) => h('option', { value: i }, name)),
-    );
-    whoSelect.value = String(who);
+      () => guesses.some((r) => r >= 0));
 
     redraw();
     loadCardFonts(redraw);
@@ -1131,17 +1119,8 @@
     return h('section', {},
       h('h3', {}, t('guessH')),
       h('p', { class: 'muted small' }, t('guessHint')),
-      opened < 0 && h('label', { class: 'field' }, h('span', {}, t('guessWho')), whoSelect),
       h('div', { class: 'card-preview' }, canvas),
       h('div', { class: 'quiz' }, room.n.map((name, g) => {
-        // Your own row stays empty: you know that answer, and the picture goes to the chat.
-        if (g === who) {
-          return h('div', { class: 'quiz-row' },
-            h('span', { class: 'giver you' }, name),
-            h('span', { class: 'arrow' }, '→'),
-            h('span', { class: 'muted' }, t('thatsYou')),
-          );
-        }
         const select = h('select', {
           'aria-label': t('givesTo', { name }),
           onchange: (e) => {
@@ -1210,7 +1189,7 @@
     const { who } = whoAmI(room);
     const saved = store.get('guess.' + room.i, []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
-    const scored = guesses.some((r, g) => g !== who && r >= 0 && r < n);
+    const scored = guesses.some((r) => r >= 0 && r < n);
 
     let result = null;
     if (scored) {
