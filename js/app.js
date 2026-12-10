@@ -854,14 +854,7 @@
 
     if (store.get(seenKey, false)) {
       refresh = again;
-      return show(
-        roomHeader(room, t('privateLink')),
-        h('section', {},
-          h('h3', {}, t('alreadyH')),
-          h('p', {}, t('alreadyP', { name })),
-          h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#r=' + packed }, t('goRoom'))),
-        ),
-      );
+      return viewSealed(room, packed, t('alreadyNote', { name }));
     }
 
     function opened(pick) {
@@ -1095,6 +1088,8 @@
     };
   }
 
+  let quizOpen = false;
+
   function whoAmI(room) {
     const opened = store.get('me.' + room.i, -1);
     const who = opened >= 0 ? opened : store.get('who.' + room.i, -1);
@@ -1106,6 +1101,23 @@
     const { opened, who } = whoAmI(room);
     const saved = store.get('guess.' + room.i, []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
+
+    // Hidden until asked for, so nobody nearby reads the guesses over a shoulder.
+    if (!quizOpen) {
+      return h('section', {},
+        h('h3', {}, t('guessH')),
+        h('p', { class: 'muted small' }, t('guessHidden')),
+        h('button', {
+          class: 'btn sm',
+          type: 'button',
+          onclick: () => {
+            quizOpen = true;
+            keepScroll = true;
+            refresh();
+          },
+        }, t('showGuesses')),
+      );
+    }
 
     const canvas = h('canvas', { role: 'img', 'aria-label': t('graphFull') });
     const redraw = () => drawCard(canvas, room, guesses, who, null);
@@ -1163,12 +1175,22 @@
       h('p', { class: 'muted small' }, t('guessAuto')),
       card.buttons,
       card.status,
+      h('button', {
+        class: 'link-btn',
+        type: 'button',
+        onclick: () => {
+          quizOpen = false;
+          keepScroll = true;
+          refresh();
+        },
+      }, t('hideGuesses')),
     );
   }
 
-  function viewSealed(room, packed) {
+  function viewSealed(room, packed, notice) {
     const timeUp = room.u > 0 && Date.now() >= room.u * 1000;
     const slot = h('section', {});
+    if (notice) slot.append(h('p', { class: 'notice' }, notice));
     if (timeUp) {
       slot.append(
         h('h3', {}, t('timeUp')),
@@ -1318,7 +1340,10 @@
     viewHome();
   }
 
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => {
+    quizOpen = false;
+    route();
+  });
   route();
 
   // ---------- Snow ----------

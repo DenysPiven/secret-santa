@@ -494,3 +494,5 @@ input[type="text"].wish { min-height: 44px; margin-top: 8px; border: 1px dashed 
 .card-preview { margin: 6px 0 18px; }
 .quiz { margin-bottom: 12px; }
 .giver.you { color: var(--gold); }
+
+.notice { margin: 0 0 22px; padding-left: 14px; border-left: 2px solid var(--gold); }
