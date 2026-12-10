@@ -762,11 +762,17 @@
     const roomStatus = statusLine();
     const revealStatus = statusLine();
 
+    // "Christmas" becomes "Christmas v2", then "Christmas v3", so redrawn rooms stay apart.
+    function nextVersion(title) {
+      const match = /^(.*?)\s+v(\d+)$/.exec(title);
+      return match ? `${match[1]} v${Number(match[2]) + 1}` : `${title} v2`;
+    }
+
     function redraw() {
       const setup = saved.setup || {};
       draft = {
         ...emptyDraft(),
-        title: saved.title,
+        title: nextVersion(saved.title),
         budget: setup.budget || '',
         date: setup.date || '',
         reveal: setup.reveal || '',
