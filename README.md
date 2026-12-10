@@ -22,6 +22,7 @@ The interface is available in Ukrainian and English. A room opens in the organiz
 ## Structure
 
 - `index.html` — the page shell
+- `assets/logo.svg` — logo and tab icon
 - `css/style.css` — styles
 - `js/app.js` — draw, encryption, views
 - `js/i18n.js` — Ukrainian and English strings

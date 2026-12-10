@@ -496,3 +496,8 @@ input[type="text"].wish { min-height: 44px; margin-top: 8px; border: 1px dashed 
 .giver.you { color: var(--gold); }
 
 .notice { margin: 0 0 22px; padding-left: 14px; border-left: 2px solid var(--gold); }
+
+.brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; }
+.brand::before { content: none; }
+.brand img { display: block; }
+.list .row { gap: 8px; }

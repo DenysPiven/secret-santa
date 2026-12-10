@@ -96,7 +96,7 @@
   function renderChrome() {
     document.documentElement.lang = lang;
     document.title = t('brand');
-    document.querySelector('.brand').textContent = t('brand');
+    document.querySelector('.brand span').textContent = t('brand');
     document.querySelector('.foot').textContent = t('foot');
     const slot = document.getElementById('lang');
     slot.setAttribute('aria-label', t('langLabel'));
@@ -817,7 +817,8 @@
           return h('li', {},
             h('span', {}, person.name),
             h('span', { class: 'row' },
-              copyButton(t('copy'), message + '\n' + person.url, '',
+              h('a', { class: 'btn sm ghost', href: person.url }, t('open')),
+              copyButton(t('copy'), message + '\n' + person.url, ' ',
                 () => (privStatus.textContent = t('copiedFor', { name: person.name })), html),
             ),
           );
