@@ -3,7 +3,6 @@
 
   const app = document.getElementById('app');
   const MAX_PEOPLE = 30;
-  const WISH_BYTES = 160;
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const STRINGS = window.SS_STRINGS;
 
@@ -150,15 +149,6 @@
     return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
   }
 
-  async function seal(rawKey, plain) {
-    const iv = randomBytes(12);
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(rawKey), plain);
-    const out = new Uint8Array(12 + ct.byteLength);
-    out.set(iv);
-    out.set(new Uint8Array(ct), 12);
-    return out;
-  }
-
   async function unseal(rawKey, sealed) {
     const plain = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: sealed.slice(0, 12) },
@@ -168,35 +158,67 @@
     return new Uint8Array(plain);
   }
 
-  // A pick is the recipient index, plus the recipient's wish padded to a fixed
-  // size so ciphertext lengths say nothing about who drew whom.
-  function packPick(recipient, wish, withWishes) {
-    if (!withWishes) return new Uint8Array([recipient]);
-    let bytes = new Uint8Array(0);
-    let text = '';
-    for (const ch of wish) {
-      const next = utf8.encode(text + ch);
-      if (next.length > WISH_BYTES) break;
-      text += ch;
-      bytes = next;
-    }
-    const out = new Uint8Array(2 + WISH_BYTES);
-    out[0] = recipient;
-    out[1] = bytes.length;
-    out.set(bytes, 2);
-    return out;
-  }
-
   function unpackPick(plain) {
     const wish = plain.length >= 2 ? fromUtf8.decode(plain.slice(2, 2 + plain[1])) : '';
     return { recipient: plain[0], wish };
   }
 
-  function encodeRoom(room) {
-    return toB64(utf8.encode(JSON.stringify(room)));
+  // ---------- Room links ----------
+  //
+  // A link carries the public room details. A private link adds that person's pick, the
+  // reveal link adds the whole draw. Picks are only masked, not encrypted: whoever holds a
+  // link is meant to read it, and nobody else's pick is inside it.
+
+  function mask(id, tag, bytes) {
+    let x = 2166136261;
+    for (const ch of id + tag) x = Math.imul(x ^ ch.codePointAt(0), 16777619) >>> 0;
+    x = x || 1;
+    return Uint8Array.from(bytes, (b) => {
+      x ^= x << 13;
+      x >>>= 0;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      x >>>= 0;
+      return b ^ (x & 255);
+    });
   }
 
-  function decodeRoom(text) {
+  function encodeRoom(info) {
+    const fields = [
+      '2', info.i, info.l, info.t, info.b, info.d, info.m,
+      info.u ? info.u.toString(36) : '', info.x, ...info.n,
+    ];
+    return toB64(utf8.encode(fields.map((f) => String(f || '').replace(/\n/g, ' ')).join('\n')));
+  }
+
+  function decodeCompact(text) {
+    const fields = fromUtf8.decode(fromB64(text)).split('\n');
+    const [version, i, l, title, b, d, m, u, x, ...n] = fields;
+    if (version !== '2' || !i || n.length < 2 || n.length > MAX_PEOPLE || n.some((name) => !name)) {
+      throw new Error('Bad room');
+    }
+    const room = { i, l, t: title, b, d, m, n, u: x && u ? parseInt(u, 36) || 0 : 0, link: 's=' + text };
+    const unmaskAll = (token) => {
+      const perm = Array.from(mask(i, 'k', fromB64(token)));
+      if (!validPerm(perm, n.length)) throw new Error('Bad draw');
+      return perm;
+    };
+    room.pickGiver = (token) => {
+      const pair = mask(i, 'p', fromB64(token));
+      return pair.length === 2 && pair[0] < n.length ? pair[0] : -1;
+    };
+    room.loadPick = async (token) => {
+      const [giver, recipient] = mask(i, 'p', fromB64(token));
+      if (!(recipient < n.length) || recipient === giver) throw new Error('Bad pick');
+      return { recipient, wish: '' };
+    };
+    room.loadAll = async (token) => unmaskAll(token);
+    room.loadTimed = async () => unmaskAll(x);
+    return room;
+  }
+
+  // Links made by the first version: AES-GCM ciphertexts in the room, keys in the links.
+  function decodeLegacy(text) {
     const room = JSON.parse(fromUtf8.decode(fromB64(text)));
     const ok =
       room && room.v === 1 && typeof room.i === 'string' && Array.isArray(room.n) &&
@@ -208,7 +230,37 @@
       if (typeof room[key] !== 'string') room[key] = '';
     }
     if (!Number.isFinite(room.u) || !room.k) room.u = 0;
+    const n = room.n.length;
+    const openAll = async (key) => {
+      const perm = Array.from(await unseal(fromB64(key), fromB64(room.a)));
+      if (!validPerm(perm, n)) throw new Error('Bad draw');
+      return perm;
+    };
+    room.link = 'r=' + text;
+    room.pickGiver = (token) => {
+      const giver = Number(token.split('.')[0]);
+      return Number.isInteger(giver) && giver >= 0 && giver < n && token.includes('.') ? giver : -1;
+    };
+    room.loadPick = async (token) => {
+      const [indexText, keyText] = token.split('.');
+      const giver = Number(indexText);
+      const pick = unpackPick(await unseal(fromB64(keyText), fromB64(room.c[giver])));
+      if (!(pick.recipient < n) || pick.recipient === giver) throw new Error('Bad pick');
+      return pick;
+    };
+    room.loadAll = openAll;
+    room.loadTimed = () => openAll(room.k);
     return room;
+  }
+
+  function decodeRoom(params) {
+    try {
+      if (params.has('s')) return decodeCompact(params.get('s'));
+      if (params.has('r')) return decodeLegacy(params.get('r'));
+    } catch {
+      /* fall through */
+    }
+    return null;
   }
 
   function validPerm(perm, n) {
@@ -264,31 +316,28 @@
     return location.origin + location.pathname;
   }
 
-  async function createRoom(setup) {
-    const { names, wishes } = setup;
+  function createRoom(setup) {
+    const { names } = setup;
     const forbidden = new Set(setup.rules.map((r) => r.g + '>' + r.r));
     const perm = drawNames(names.length, forbidden, setup.noMutual);
     if (!perm) return null;
 
-    const withWishes = wishes.some(Boolean);
-    const id = toB64(randomBytes(9));
-    const revealKey = randomBytes(16);
-    const personKeys = names.map(() => randomBytes(16));
-    const sealedPicks = await Promise.all(perm.map((recipient, giver) =>
-      seal(personKeys[giver], packPick(recipient, wishes[recipient] || '', withWishes))));
-    const sealedAll = await seal(revealKey, new Uint8Array(perm));
-
-    const payload = { v: 1, i: id, t: setup.title, n: names, c: sealedPicks.map(toB64), a: toB64(sealedAll), l: lang };
-    if (setup.budget) payload.b = setup.budget;
-    if (setup.date) payload.d = setup.date;
-    if (setup.note) payload.m = setup.note;
-    // Timed reveal: the key travels in the room link and the page holds it back until the time.
+    const id = toB64(randomBytes(5));
+    const allToken = toB64(mask(id, 'k', perm));
+    // Timed reveal: the draw travels in every link and the page holds it back until the time.
     const revealAt = setup.reveal ? Math.floor(new Date(setup.reveal).getTime() / 1000) : NaN;
-    if (Number.isFinite(revealAt)) {
-      payload.u = revealAt;
-      payload.k = toB64(revealKey);
-    }
-    const roomUrl = baseUrl() + '#r=' + encodeRoom(payload);
+    const timed = Number.isFinite(revealAt);
+    const roomUrl = baseUrl() + '#s=' + encodeRoom({
+      i: id,
+      l: lang,
+      t: setup.title,
+      b: setup.budget,
+      d: setup.date,
+      m: setup.note,
+      u: timed ? revealAt : 0,
+      x: timed ? allToken : '',
+      n: names,
+    });
 
     return {
       id,
@@ -296,12 +345,11 @@
       created: Date.now(),
       setup,
       room: roomUrl,
-      personal: names.map((name, i) => ({
+      personal: names.map((name, giver) => ({
         name,
-        url: roomUrl + '&p=' + i + '.' + toB64(personKeys[i]),
+        url: roomUrl + '&p=' + toB64(mask(id, 'p', [giver, perm[giver]])),
       })),
-      reveal: roomUrl + '&k=' + toB64(revealKey),
-      pick: roomUrl + '&k=' + toB64(revealKey) + '&pick=1',
+      reveal: roomUrl + '&k=' + allToken,
     };
   }
 
@@ -614,7 +662,7 @@
         rules: draft.rules.map((r) => ({ ...r })),
         noMutual: draft.noMutual,
       };
-      const room = await createRoom(setup);
+      const room = createRoom(setup);
       if (!room) {
         draft.error = t('noDraw');
         return viewNew();
@@ -706,30 +754,13 @@
     const saved = rooms.find((x) => x.id === id);
     if (!saved) return viewMissing(t('notSaved'));
 
-    let room;
-    try {
-      room = decodeRoom(new URLSearchParams(saved.room.split('#')[1]).get('r'));
-    } catch {
-      return viewMissing(t('damaged'));
-    }
+    const room = decodeRoom(new URLSearchParams(saved.room.split('#')[1]));
+    if (!room) return viewMissing(t('damaged'));
 
     const statusLine = () => h('p', { class: 'status small', role: 'status' });
     const privStatus = statusLine();
     const roomStatus = statusLine();
-    const hidden = (labelKey, copyKey, url) => {
-      const slot = h('div', {});
-      const status = statusLine();
-      slot.append(h('button', {
-        class: 'btn sm ghost',
-        type: 'button',
-        onclick: () => slot.replaceChildren(
-          h('div', { class: 'actions' },
-            copyButton(t(copyKey), url, '', () => (status.textContent = t('linkCopied')))),
-          status,
-        ),
-      }, t(labelKey)));
-      return slot;
-    };
+    const revealStatus = statusLine();
 
     function redraw() {
       const setup = saved.setup || {};
@@ -769,20 +800,17 @@
         h('h3', {}, t('roomLinkH')),
         h('p', { class: 'muted small' }, t('roomLinkHint')),
         h('div', { class: 'actions' },
-          copyButton(t('copyRoom'), saved.room, ' ', () => (roomStatus.textContent = t('linkCopied'))),
-          h('a', { class: 'btn sm ghost', href: saved.room }, t('openRoom')),
+          copyButton(t('copyRoom'), saved.room, '', () => (roomStatus.textContent = t('linkCopied'))),
         ),
         roomStatus,
       ),
       h('section', {},
         h('h3', {}, t('afterH')),
         h('p', { class: 'muted small' }, t('afterHint')),
-        hidden('getReveal', 'copyReveal', saved.reveal),
-      ),
-      h('section', {},
-        h('h3', {}, t('oneLinkH')),
-        h('p', { class: 'muted small' }, t('oneLinkHint')),
-        hidden('getShared', 'copyShared', saved.pick),
+        h('div', { class: 'actions' },
+          copyButton(t('copyReveal'), saved.reveal, '', () => (revealStatus.textContent = t('linkCopied'))),
+        ),
+        revealStatus,
       ),
       h('section', {},
         h('h3', {}, t('redrawH')),
@@ -832,18 +860,18 @@
   }
 
   // Drop the key from the address bar so the pick cannot be reopened from it.
-  function stripKey(packed) {
-    history.replaceState(null, '', location.pathname + location.search + '#r=' + packed);
+  function stripKey(room) {
+    history.replaceState(null, '', location.pathname + location.search + '#' + room.link);
   }
 
-  function viewPick(room, packed, giver, loadPick) {
+  function viewPick(room, giver, loadPick) {
     const seenKey = `seen.${room.i}.${giver}`;
     const name = room.n[giver];
-    const again = () => viewPick(room, packed, giver, loadPick);
+    const again = () => viewPick(room, giver, loadPick);
 
     if (store.get(seenKey, false)) {
       refresh = again;
-      return viewSealed(room, packed, t('alreadyNote', { name }));
+      return viewSealed(room, t('alreadyNote', { name }));
     }
 
     function opened(pick) {
@@ -878,28 +906,11 @@
         }
         store.set(seenKey, true);
         store.set('me.' + room.i, giver);
-        stripKey(packed);
+        stripKey(room);
         opened(pick);
       }),
     );
     show(roomHeader(room, t('privateLink')), slot);
-  }
-
-  function viewChoose(room, packed, perm) {
-    refresh = () => viewChoose(room, packed, perm);
-    show(
-      roomHeader(room, t('sharedLink')),
-      h('section', {},
-        h('h3', {}, t('whoAreYou')),
-        h('p', { class: 'muted small' }, t('tapOwn')),
-        h('div', { class: 'who' }, room.n.map((name, i) =>
-          h('button', {
-            type: 'button',
-            disabled: store.get(`seen.${room.i}.${i}`, false),
-            onclick: () => viewPick(room, packed, i, async () => ({ recipient: perm[i], wish: '' })),
-          }, name))),
-      ),
-    );
   }
 
   // The guess card: the room's graph drawn on a canvas so it can be copied as a picture.
@@ -1176,7 +1187,7 @@
     );
   }
 
-  function viewSealed(room, packed, notice) {
+  function viewSealed(room, notice) {
     const timeUp = room.u > 0 && Date.now() >= room.u * 1000;
     const slot = h('section', {});
     if (notice) slot.append(h('p', { class: 'notice' }, notice));
@@ -1186,8 +1197,7 @@
         h('p', {}, t('timeUpP')),
         holdButton(t('holdReveal'), async () => {
           try {
-            const perm = Array.from(await unseal(fromB64(room.k), fromB64(room.a)));
-            if (!validPerm(perm, room.n.length)) throw new Error('Bad draw');
+            const perm = await room.loadTimed();
             store.set('revealed.' + room.i, perm);
             viewRevealed(room, perm);
           } catch {
@@ -1244,7 +1254,7 @@
     );
   }
 
-  function viewRevealGate(room, packed, perm) {
+  function viewRevealGate(room, perm) {
     show(
       roomHeader(room, t('revealLink')),
       h('section', {},
@@ -1252,10 +1262,10 @@
         h('p', {}, t('spoilerP')),
         holdButton(t('holdReveal'), () => {
           store.set('revealed.' + room.i, perm);
-          stripKey(packed);
+          stripKey(room);
           viewRevealed(room, perm);
         }),
-        h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#r=' + packed }, t('notYet'))),
+        h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#' + room.link }, t('notYet'))),
       ),
     );
   }
@@ -1271,7 +1281,6 @@
   }
 
   async function viewRoom(params, room) {
-    const packed = params.get('r');
     if (!room) return viewMissing(t('damaged'));
     const n = room.n.length;
 
@@ -1279,30 +1288,26 @@
     if (validPerm(stored, n)) return viewRevealed(room, stored);
 
     if (params.has('p')) {
-      const [indexText, keyText] = params.get('p').split('.');
-      const giver = Number(indexText);
-      if (!Number.isInteger(giver) || giver < 0 || giver >= n || !keyText) {
-        return viewMissing(t('damaged'));
+      const token = params.get('p');
+      let giver = -1;
+      try {
+        giver = room.pickGiver(token);
+      } catch {
+        giver = -1;
       }
-      return viewPick(room, packed, giver, async () => {
-        const pick = unpackPick(await unseal(fromB64(keyText), fromB64(room.c[giver])));
-        if (!(pick.recipient < n) || pick.recipient === giver) throw new Error('Bad pick');
-        return pick;
-      });
+      if (giver < 0) return viewMissing(t('damaged'));
+      return viewPick(room, giver, () => room.loadPick(token));
     }
 
-    if (params.has('k')) {
-      let perm;
+    if (params.has('k') && !params.has('pick')) {
       try {
-        perm = Array.from(await unseal(fromB64(params.get('k')), fromB64(room.a)));
-        if (!validPerm(perm, n)) throw new Error('Bad draw');
+        return viewRevealGate(room, await room.loadAll(params.get('k')));
       } catch {
         return viewMissing(t('damaged'));
       }
-      return params.has('pick') ? viewChoose(room, packed, perm) : viewRevealGate(room, packed, perm);
     }
 
-    viewSealed(room, packed);
+    viewSealed(room);
   }
 
   // ---------- Router ----------
@@ -1312,18 +1317,12 @@
     const hash = location.hash.slice(1);
     const params = new URLSearchParams(hash);
 
-    let room = null;
-    if (params.has('r')) {
-      try {
-        room = decodeRoom(params.get('r'));
-      } catch {
-        room = null;
-      }
-    }
+    const isRoom = params.has('s') || params.has('r');
+    const room = isRoom ? decodeRoom(params) : null;
     lang = pickLang(room && room.l);
     renderChrome();
 
-    if (params.has('r')) return viewRoom(params, room);
+    if (isRoom) return viewRoom(params, room);
     if (params.has('admin')) return viewAdmin(params.get('admin'));
     if (hash === 'new') return viewNew();
     viewHome();
