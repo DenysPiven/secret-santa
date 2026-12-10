@@ -645,19 +645,8 @@
           h('button', { class: 'btn sm ghost', type: 'button', onclick: addNames }, t('add')),
         ),
         draft.names.length > 0 && h('ul', { class: 'list' }, draft.names.map((name, i) =>
-          h('li', { class: 'person' },
-            h('div', { class: 'grow' },
-              h('span', {}, name),
-              h('input', {
-                class: 'wish',
-                type: 'text',
-                placeholder: t('wishPh'),
-                'aria-label': t('wishPh'),
-                maxlength: 80,
-                value: draft.wishes[i],
-                oninput: (e) => (draft.wishes[i] = e.target.value),
-              }),
-            ),
+          h('li', {},
+            h('span', {}, name),
             h('button', {
               class: 'x',
               type: 'button',
@@ -752,7 +741,7 @@
         reveal: setup.reveal || '',
         note: setup.note || '',
         names: saved.personal.map((p) => p.name),
-        wishes: saved.personal.map((_, i) => (setup.wishes && setup.wishes[i]) || ''),
+        wishes: saved.personal.map(() => ''),
         rules: (setup.rules || []).map((r) => ({ ...r })),
         noMutual: Boolean(setup.noMutual),
       };

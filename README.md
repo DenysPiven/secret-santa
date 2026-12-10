@@ -4,9 +4,9 @@ A static Secret Santa site. No server, no accounts.
 
 ## How it works
 
-1. The organizer creates a room: names, optional budget, exchange date, note, wishes, restrictions (who must not draw whom) and a "no swaps" rule.
+1. The organizer creates a room: names, optional budget, exchange date, note, restrictions (who must not draw whom) and a "no swaps" rule.
 2. The draw runs in the organizer's browser and is never displayed.
-3. Each person gets a private link. The recipient and their wish are encrypted with AES-GCM under a key that exists only in that link.
+3. Each person gets a private link. The recipient is encrypted with AES-GCM under a key that exists only in that link.
 4. The room link shows the participants and a guessing graph. It reveals nothing. Guesses stay on the device and nobody else sees them; each person can save their graph as a picture.
 5. After the gifts, the organizer posts the reveal link: the full graph, plus a result picture for each person with right and wrong arrows.
 
