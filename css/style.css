@@ -3,7 +3,9 @@
   --bg-2: #10261f;
   --ink: #f1efe6;
   --muted: #8ba69c;
-  --line: #24453a;
+  --line: #2f584a;
+  --field: rgba(241, 239, 230, 0.07);
+  --field-line: #4d7d6b;
   --red: #ff4f3a;
   --mint: #7fd1b0;
   --gold: #e8c268;
@@ -437,4 +439,48 @@ path.edge { fill: none; }
 @media (prefers-reduced-motion: reduce) {
   .hero-art svg, .edge, .pick { animation: none; }
   .edge { stroke-dasharray: none; }
+}
+
+/* Fields read as fields: filled, outlined boxes. */
+input[type="text"], input[type="date"], select {
+  min-height: 52px;
+  padding: 8px 14px;
+  border: 1px solid var(--field-line);
+  border-radius: 6px;
+  background-color: var(--field);
+}
+input[type="text"]:focus, input[type="date"]:focus, select:focus {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 3px rgba(127, 209, 176, 0.18);
+}
+select { padding-right: 34px; background-position: calc(100% - 19px) 55%, calc(100% - 13px) 55%; }
+label.field > span, .label { margin-bottom: 8px; color: #b3c9c0; }
+input[type="text"].wish { min-height: 44px; margin-top: 8px; border: 1px dashed var(--field-line); font-size: 15px; }
+.list li.person { padding: 14px 0; }
+.row { align-items: stretch; }
+.row .btn.sm { min-height: 52px; }
+.list .row .btn.sm { min-height: 44px; }
+
+.panel {
+  padding: 18px 16px;
+  border: 1px solid var(--field-line);
+  border-radius: 10px;
+  background: rgba(241, 239, 230, 0.035);
+}
+.panel label.field { margin-bottom: 16px; }
+.panel .actions { margin-top: 12px; }
+.sub { margin: 28px 0 6px; font-weight: 600; }
+.empty { color: var(--muted); padding: 10px 0; }
+.status { min-height: 24px; margin: 14px 0 0; color: var(--gold); }
+
+.quiz-row { min-height: 0; padding: 8px 0; border-bottom: 0; gap: 8px; }
+.quiz-row select { border: 1px solid var(--field-line); }
+
+.card-preview { margin-top: 24px; }
+.card-preview canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--field-line);
+  border-radius: 10px;
 }

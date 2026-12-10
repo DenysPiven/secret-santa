@@ -311,12 +311,13 @@
     }
   }
 
-  function copyButton(label, text, extraClass) {
+  function copyButton(label, text, extraClass, onCopied) {
     const button = h('button', {
       class: 'btn sm ' + (extraClass || 'ghost'),
       type: 'button',
       onclick: async () => {
         await copyText(text);
+        if (onCopied) onCopied();
         button.textContent = t('copied');
         setTimeout(() => (button.textContent = label), 1400);
       },
@@ -559,9 +560,9 @@
       viewNew();
     }
 
-    const giverSelect = h('select', { 'aria-label': t('giver') },
+    const giverSelect = h('select', {},
       draft.names.map((name, i) => h('option', { value: i }, name)));
-    const recipientSelect = h('select', { 'aria-label': t('recipient') },
+    const recipientSelect = h('select', {},
       draft.names.map((name, i) => h('option', { value: i }, name)));
     if (draft.names.length > 1) recipientSelect.value = '1';
     const bothWays = h('input', { type: 'checkbox' });
@@ -651,18 +652,19 @@
       draft.names.length >= 3 && h('section', {},
         h('h3', {}, t('restrictions')),
         h('p', { class: 'muted small' }, t('restrictionsHint')),
-        h('div', { class: 'quiz-row' },
-          giverSelect,
-          h('span', { class: 'arrow' }, '→'),
-          recipientSelect,
+        h('div', { class: 'panel' },
+          h('label', { class: 'field' }, h('span', {}, t('giver')), giverSelect),
+          h('label', { class: 'field' }, h('span', {}, t('recipient')), recipientSelect),
+          h('label', { class: 'check' }, bothWays, h('span', {}, t('bothWays'))),
+          h('div', { class: 'actions' },
+            h('button', { class: 'btn sm', type: 'button', onclick: addRule }, t('addRule')),
+          ),
         ),
-        h('label', { class: 'check' }, bothWays, h('span', {}, t('bothWays'))),
-        h('div', { class: 'actions' },
-          h('button', { class: 'btn sm ghost', type: 'button', onclick: addRule }, t('addRule')),
-        ),
+        h('p', { class: 'sub' }, t('rulesList')),
+        draft.rules.length === 0 && h('p', { class: 'empty small' }, t('rulesEmpty')),
         draft.rules.length > 0 && h('ul', { class: 'list' }, draft.rules.map((rule, i) =>
           h('li', {},
-            h('span', {}, draft.names[rule.g], h('span', { class: 'arrow' }, '↛'), draft.names[rule.r]),
+            h('span', {}, t('ruleText', { a: draft.names[rule.g], b: draft.names[rule.r] })),
             h('button', {
               class: 'x',
               type: 'button',
@@ -675,7 +677,7 @@
               },
             }, '×'),
           ))),
-        h('label', { class: 'check' },
+        h('label', { class: 'check', style: 'margin-top:18px' },
           h('input', {
             type: 'checkbox',
             checked: draft.noMutual,
@@ -706,12 +708,20 @@
     }
 
     const canShare = typeof navigator.share === 'function';
+    const statusLine = () => h('p', { class: 'status small', role: 'status' });
+    const privStatus = statusLine();
+    const roomStatus = statusLine();
     const hidden = (labelKey, copyKey, url) => {
       const slot = h('div', {});
+      const status = statusLine();
       slot.append(h('button', {
         class: 'btn sm ghost',
         type: 'button',
-        onclick: () => slot.replaceChildren(h('div', { class: 'actions' }, copyButton(t(copyKey), url))),
+        onclick: () => slot.replaceChildren(
+          h('div', { class: 'actions' },
+            copyButton(t(copyKey), url, '', () => (status.textContent = t('linkCopied')))),
+          status,
+        ),
       }, t(labelKey)));
       return slot;
     };
@@ -747,18 +757,21 @@
                 type: 'button',
                 onclick: () => navigator.share({ text: message, url: person.url }).catch(() => {}),
               }, t('share')),
-              copyButton(t('copy'), message + '\n' + person.url),
+              copyButton(t('copy'), message + '\n' + person.url, '',
+                () => (privStatus.textContent = t('copiedFor', { name: person.name }))),
             ),
           );
         })),
+        privStatus,
       ),
       h('section', {},
         h('h3', {}, t('roomLinkH')),
         h('p', { class: 'muted small' }, t('roomLinkHint')),
         h('div', { class: 'actions' },
-          copyButton(t('copyRoom'), saved.room, ' '),
+          copyButton(t('copyRoom'), saved.room, ' ', () => (roomStatus.textContent = t('linkCopied'))),
           h('a', { class: 'btn sm ghost', href: saved.room }, t('openRoom')),
         ),
+        roomStatus,
       ),
       h('section', {},
         h('h3', {}, t('afterH')),
@@ -895,23 +908,127 @@
     );
   }
 
+  function drawCard(canvas, room, guesses, who, me) {
+    const rows = [];
+    for (let g = 0; g < room.n.length; g++) if (g !== me) rows.push(g);
+    const width = 1080;
+    const pad = 64;
+    const rowH = 78;
+    const top = 290;
+    canvas.width = width;
+    canvas.height = top + rows.length * rowH + 56;
+    const ctx = canvas.getContext('2d');
+    const fit = (text, max) => {
+      let out = text;
+      while (out.length > 1 && ctx.measureText(out).width > max) out = out.slice(0, -2) + '…';
+      return out;
+    };
+
+    ctx.fillStyle = '#0b1a17';
+    ctx.fillRect(0, 0, width, canvas.height);
+    ctx.fillStyle = '#ff4f3a';
+    ctx.fillRect(0, 0, width, 10);
+    ctx.textBaseline = 'alphabetic';
+
+    ctx.fillStyle = '#e8c268';
+    ctx.font = '500 26px Unbounded, sans-serif';
+    ctx.fillText((t('brand') + ' · ' + t('cardTitle')).toUpperCase(), pad, 92);
+
+    ctx.fillStyle = '#f1efe6';
+    ctx.font = '700 54px Unbounded, sans-serif';
+    ctx.fillText(fit(room.t || t('brand'), width - pad * 2), pad, 168);
+
+    const stamp = new Date().toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-GB');
+    ctx.fillStyle = '#8ba69c';
+    ctx.font = '500 30px Onest, sans-serif';
+    const by = who >= 0 ? t('cardBy', { name: room.n[who] }) + ' · ' : '';
+    ctx.fillText(fit(by + stamp, width - pad * 2), pad, 224);
+
+    rows.forEach((g, i) => {
+      const y = top + i * rowH;
+      ctx.fillStyle = '#2f584a';
+      ctx.fillRect(pad, y - 50, width - pad * 2, 2);
+      ctx.font = '600 38px Onest, sans-serif';
+      ctx.fillStyle = '#f1efe6';
+      ctx.fillText(fit(room.n[g], 400), pad, y);
+      ctx.fillStyle = '#ff4f3a';
+      ctx.fillText('→', 500, y);
+      const known = guesses[g] >= 0 && guesses[g] < room.n.length;
+      ctx.fillStyle = known ? '#7fd1b0' : '#55736a';
+      ctx.fillText(known ? fit(room.n[guesses[g]], width - pad - 570) : '?', 570, y);
+    });
+  }
+
   function quizSection(room) {
     const n = room.n.length;
     const me = store.get('me.' + room.i, -1);
     const saved = store.get('guess.' + room.i, []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
-    const status = h('p', { class: 'muted small' }, t('guessSaved'));
+    let who = me >= 0 ? me : store.get('who.' + room.i, -1);
+    if (!(who >= 0 && who < n)) who = -1;
+    // Your own row is left out: you know that answer, and the card goes to the chat.
+    const self = who;
+
+    const canvas = h('canvas', { 'aria-label': t('cardH') });
+    const status = h('p', { class: 'status small', role: 'status' });
+    const redraw = () => drawCard(canvas, room, guesses, who, self);
+    const hasGuess = () => guesses.some((r, g) => g !== self && r >= 0);
+    const toBlob = () => new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+
+    async function saveCard(messageKey) {
+      const url = URL.createObjectURL(await toBlob());
+      const link = h('a', { href: url, download: 'secret-santa-guesses.png' });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      status.textContent = t(messageKey);
+    }
+
+    async function copyCard() {
+      if (!hasGuess()) return (status.textContent = t('cardEmpty'));
+      try {
+        // Passing the promise keeps the write inside the tap gesture, which Safari requires.
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': toBlob() })]);
+        status.textContent = t('cardCopied');
+      } catch {
+        await saveCard('cardNoCopy');
+      }
+    }
+
+    const whoSelect = h('select', {
+      onchange: (e) => {
+        store.set('who.' + room.i, Number(e.target.value));
+        keepScroll = true;
+        refresh();
+      },
+    },
+      h('option', { value: -1 }, t('choose')),
+      room.n.map((name, i) => h('option', { value: i }, name)),
+    );
+    whoSelect.value = String(who);
+
+    redraw();
+    if (document.fonts && document.fonts.ready) {
+      Promise.all([
+        document.fonts.load('700 54px Unbounded'),
+        document.fonts.load('600 38px Onest'),
+        document.fonts.load('500 30px Onest'),
+      ]).then(redraw, () => {});
+    }
 
     return h('section', {},
       h('h3', {}, t('guessH')),
+      h('p', { class: 'muted small' }, t('guessHint')),
       room.n.map((name, g) => {
-        if (g === me) return null;
+        if (g === self) return null;
         const select = h('select', {
           'aria-label': t('givesTo', { name }),
           onchange: (e) => {
             guesses[g] = Number(e.target.value);
             store.set('guess.' + room.i, guesses);
-            status.textContent = t('saved');
+            status.textContent = '';
+            redraw();
           },
         },
           h('option', { value: -1 }, t('noGuess')),
@@ -924,7 +1041,21 @@
           select,
         );
       }),
-      status,
+      h('p', { class: 'muted small', style: 'margin-top:10px' }, t('guessAuto')),
+      h('div', { class: 'card-preview' },
+        h('p', { class: 'sub' }, t('cardH')),
+        me < 0 && h('label', { class: 'field' }, h('span', {}, t('guessWho')), whoSelect),
+        canvas,
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn sm', type: 'button', onclick: copyCard }, t('copyCard')),
+          h('button', {
+            class: 'btn sm ghost',
+            type: 'button',
+            onclick: () => (hasGuess() ? saveCard('cardSaved') : (status.textContent = t('cardEmpty'))),
+          }, t('saveCard')),
+        ),
+        status,
+      ),
     );
   }
 
@@ -943,7 +1074,8 @@
   function viewRevealed(room, perm) {
     refresh = () => viewRevealed(room, perm);
     const n = room.n.length;
-    const me = store.get('me.' + room.i, -1);
+    const opened = store.get('me.' + room.i, -1);
+    const me = opened >= 0 ? opened : store.get('who.' + room.i, -1);
     const guesses = store.get('guess.' + room.i, []);
     const scored = [];
     for (let g = 0; g < n; g++) {
