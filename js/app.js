@@ -1107,6 +1107,11 @@
     return { who: Number.isInteger(room.me) ? room.me : -1 };
   }
 
+  // Guesses saved before they were kept per person live under the room-wide key.
+  function loadGuesses(room) {
+    return store.get(guessKey(room), null) || store.get('guess.' + room.i, []);
+  }
+
   function guessKey(room) {
     return 'guess.' + room.i + (room.me >= 0 ? '.' + room.me : '');
   }
@@ -1114,7 +1119,7 @@
   function quizSection(room) {
     const n = room.n.length;
     const { who } = whoAmI(room);
-    const saved = store.get(guessKey(room), []);
+    const saved = loadGuesses(room);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
 
     // Hidden until asked for, so nobody nearby reads the guesses over a shoulder.
@@ -1213,7 +1218,7 @@
     refresh = () => viewRevealed(room, perm);
     const n = room.n.length;
     const { who } = whoAmI(room);
-    const saved = store.get(guessKey(room), []);
+    const saved = loadGuesses(room);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
     const scored = guesses.some((r) => r >= 0 && r < n);
 
