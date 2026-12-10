@@ -3,7 +3,9 @@
 
   const app = document.getElementById('app');
   const MAX_PEOPLE = 30;
+  const WISH_BYTES = 160;
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const STRINGS = window.SS_STRINGS;
 
   // ---------- DOM helpers ----------
 
@@ -31,8 +33,11 @@
 
   function show(...nodes) {
     app.replaceChildren(...nodes.flat().filter(Boolean));
-    window.scrollTo(0, 0);
+    if (!keepScroll) window.scrollTo(0, 0);
+    keepScroll = false;
   }
+
+  let keepScroll = false;
 
   // ---------- Storage ----------
 
@@ -52,16 +57,69 @@
         /* storage unavailable: the app still works for this page load */
       }
     },
-    del(key) {
-      try {
-        localStorage.removeItem('ss.' + key);
-      } catch {
-        /* ignore */
-      }
-    },
   };
 
+  // ---------- Language ----------
+
+  let lang = 'en';
+  // What to re-run when the language changes; views that hold unsaved state override it.
+  let refresh = () => route();
+
+  function browserLang() {
+    const langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en'];
+    return langs.some((x) => /^uk\b/i.test(x)) ? 'uk' : 'en';
+  }
+
+  function pickLang(roomLang) {
+    const chosen = store.get('lang', null);
+    if (STRINGS[chosen]) return chosen;
+    if (STRINGS[roomLang]) return roomLang;
+    return browserLang();
+  }
+
+  function plural(n, forms) {
+    if (lang === 'uk') {
+      const d = n % 10;
+      const dd = n % 100;
+      if (d === 1 && dd !== 11) return forms[0];
+      if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return forms[1];
+      return forms[2];
+    }
+    return n === 1 ? forms[0] : forms[1];
+  }
+
+  function t(key, vars) {
+    let text = STRINGS[lang][key] ?? STRINGS.en[key] ?? key;
+    if (Array.isArray(text)) text = plural(vars.n, text);
+    return text.replace(/\{(\w+)\}/g, (_, name) => (vars && name in vars ? vars[name] : ''));
+  }
+
+  function renderChrome() {
+    document.documentElement.lang = lang;
+    document.title = t('brand');
+    document.querySelector('.brand').textContent = t('brand');
+    document.querySelector('.foot').textContent = t('foot');
+    const slot = document.getElementById('lang');
+    slot.setAttribute('aria-label', t('langLabel'));
+    slot.replaceChildren(...[['uk', 'UA'], ['en', 'EN']].map(([code, label]) =>
+      h('button', {
+        type: 'button',
+        'aria-pressed': String(code === lang),
+        onclick: () => {
+          if (code === lang) return;
+          store.set('lang', code);
+          lang = code;
+          renderChrome();
+          keepScroll = true;
+          refresh();
+        },
+      }, label)));
+  }
+
   // ---------- Encoding and crypto ----------
+
+  const utf8 = new TextEncoder();
+  const fromUtf8 = new TextDecoder();
 
   function toB64(bytes) {
     let bin = '';
@@ -110,26 +168,52 @@
     return new Uint8Array(plain);
   }
 
+  // A pick is the recipient index, plus the recipient's wish padded to a fixed
+  // size so ciphertext lengths say nothing about who drew whom.
+  function packPick(recipient, wish, withWishes) {
+    if (!withWishes) return new Uint8Array([recipient]);
+    let bytes = new Uint8Array(0);
+    let text = '';
+    for (const ch of wish) {
+      const next = utf8.encode(text + ch);
+      if (next.length > WISH_BYTES) break;
+      text += ch;
+      bytes = next;
+    }
+    const out = new Uint8Array(2 + WISH_BYTES);
+    out[0] = recipient;
+    out[1] = bytes.length;
+    out.set(bytes, 2);
+    return out;
+  }
+
+  function unpackPick(plain) {
+    const wish = plain.length >= 2 ? fromUtf8.decode(plain.slice(2, 2 + plain[1])) : '';
+    return { recipient: plain[0], wish };
+  }
+
   function encodeRoom(room) {
-    return toB64(new TextEncoder().encode(JSON.stringify(room)));
+    return toB64(utf8.encode(JSON.stringify(room)));
   }
 
   function decodeRoom(text) {
-    const room = JSON.parse(new TextDecoder().decode(fromB64(text)));
+    const room = JSON.parse(fromUtf8.decode(fromB64(text)));
     const ok =
       room && room.v === 1 && typeof room.i === 'string' && Array.isArray(room.n) &&
       Array.isArray(room.c) && room.n.length === room.c.length && room.n.length >= 2 &&
       room.n.length <= MAX_PEOPLE && room.n.every((x) => typeof x === 'string') &&
       typeof room.a === 'string';
     if (!ok) throw new Error('Bad room');
-    room.t = typeof room.t === 'string' ? room.t : 'Secret Santa';
+    for (const key of ['t', 'b', 'd', 'm', 'l']) {
+      if (typeof room[key] !== 'string') room[key] = '';
+    }
     return room;
   }
 
   function validPerm(perm, n) {
-    if (!perm || perm.length !== n) return false;
+    if (!Array.isArray(perm) || perm.length !== n) return false;
     const seen = new Set(perm);
-    return seen.size === n && perm.every((r, g) => r < n && r !== g);
+    return seen.size === n && perm.every((r, g) => Number.isInteger(r) && r >= 0 && r < n && r !== g);
   }
 
   // ---------- Draw ----------
@@ -179,32 +263,31 @@
     return location.origin + location.pathname;
   }
 
-  async function createRoom(title, names, forbidden, noMutual) {
-    const perm = drawNames(names.length, forbidden, noMutual);
+  async function createRoom(setup) {
+    const { names, wishes } = setup;
+    const forbidden = new Set(setup.rules.map((r) => r.g + '>' + r.r));
+    const perm = drawNames(names.length, forbidden, setup.noMutual);
     if (!perm) return null;
 
+    const withWishes = wishes.some(Boolean);
     const id = toB64(randomBytes(9));
     const revealKey = randomBytes(16);
     const personKeys = names.map(() => randomBytes(16));
-    const sealedPicks = await Promise.all(
-      perm.map((recipient, giver) => seal(personKeys[giver], new Uint8Array([recipient]))),
-    );
+    const sealedPicks = await Promise.all(perm.map((recipient, giver) =>
+      seal(personKeys[giver], packPick(recipient, wishes[recipient] || '', withWishes))));
     const sealedAll = await seal(revealKey, new Uint8Array(perm));
 
-    const packed = encodeRoom({
-      v: 1,
-      i: id,
-      t: title,
-      n: names,
-      c: sealedPicks.map(toB64),
-      a: toB64(sealedAll),
-    });
-    const roomUrl = baseUrl() + '#r=' + packed;
+    const payload = { v: 1, i: id, t: setup.title, n: names, c: sealedPicks.map(toB64), a: toB64(sealedAll), l: lang };
+    if (setup.budget) payload.b = setup.budget;
+    if (setup.date) payload.d = setup.date;
+    if (setup.note) payload.m = setup.note;
+    const roomUrl = baseUrl() + '#r=' + encodeRoom(payload);
 
     return {
       id,
-      title,
+      title: setup.title,
       created: Date.now(),
+      setup,
       room: roomUrl,
       personal: names.map((name, i) => ({
         name,
@@ -233,12 +316,51 @@
       class: 'btn sm ' + (extraClass || 'ghost'),
       type: 'button',
       onclick: async () => {
-        await copyText(typeof text === 'function' ? text() : text);
-        button.textContent = 'Copied';
+        await copyText(text);
+        button.textContent = t('copied');
         setTimeout(() => (button.textContent = label), 1400);
       },
     }, label);
     return button;
+  }
+
+  // ---------- Room details ----------
+
+  function daysUntil(isoDate) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate || '');
+    if (!match) return null;
+    const target = new Date(+match[1], +match[2] - 1, +match[3]);
+    if (Number.isNaN(target.getTime())) return null;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return { target, days: Math.round((target - today) / 86400000) };
+  }
+
+  function roomMeta(room) {
+    const parts = [];
+    if (room.b) parts.push(t('budgetIs', { x: room.b }));
+    const when = daysUntil(room.d);
+    if (when) {
+      parts.push(when.target.toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-GB', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }));
+      if (when.days === 0) parts.push(t('today'));
+      else if (when.days > 0) parts.push(t('daysLeft', { n: when.days }));
+    }
+    return [
+      parts.length > 0 && h('p', { class: 'meta' }, parts.join(' · ')),
+      room.m && h('p', { class: 'note' }, room.m),
+    ];
+  }
+
+  function roomHeader(room, eyebrow) {
+    return h('section', {},
+      h('div', { class: 'eyebrow' }, eyebrow),
+      h('h2', {}, room.t || t('brand')),
+      roomMeta(room),
+    );
   }
 
   // ---------- Graph ----------
@@ -254,12 +376,13 @@
     const center = size / 2;
     const ringR = decor ? 300 : 205;
     const nodeR = decor ? 10 : n > 12 ? 10 : 15;
-    const svg = s('svg', {
-      viewBox: `0 0 ${size} ${size}`,
-      role: 'img',
-      'aria-label': perm ? 'Who gives to whom' : 'Participants',
-    });
-    if (decor) svg.classList.add('decor');
+    const svg = s('svg', { viewBox: `0 0 ${size} ${size}` });
+    if (decor) {
+      svg.classList.add('decor');
+    } else {
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', t(perm ? 'graphFull' : 'graphEmpty'));
+    }
 
     const defs = s('defs');
     for (let c = 0; c < 3; c++) {
@@ -333,11 +456,11 @@
       if (decor) return;
       const cos = Math.cos(p.angle);
       const sin = Math.sin(p.angle);
-      const anchor = Math.abs(cos) < 0.35 ? 'middle' : cos > 0 ? 'start' : 'end';
+      const vertical = Math.abs(cos) < 0.35;
       const label = s('text', {
         x: (center + (ringR + nodeR + 16) * cos).toFixed(1),
-        y: (center + (ringR + nodeR + 16) * sin + (Math.abs(cos) < 0.35 ? (sin > 0 ? 22 : -4) : 9)).toFixed(1),
-        'text-anchor': anchor,
+        y: (center + (ringR + nodeR + 16) * sin + (vertical ? (sin > 0 ? 22 : -4) : 9)).toFixed(1),
+        'text-anchor': vertical ? 'middle' : cos > 0 ? 'start' : 'end',
       });
       label.setAttribute('class', 'glabel');
       label.textContent = shorten(names[i], n > 12 ? 7 : 10);
@@ -351,55 +474,55 @@
 
   function viewHome() {
     const rooms = store.get('rooms', []);
-    const decorPerm = [3, 4, 5, 6, 0, 1, 2];
     const art = h('div', { class: 'hero-art', 'aria-hidden': 'true' },
-      graph(new Array(7).fill(''), decorPerm, true));
+      graph(new Array(7).fill(''), [3, 4, 5, 6, 0, 1, 2], true));
 
     show(
       h('section', { class: 'hero' },
         art,
-        h('h1', {}, 'Secret', h('br'), 'Santa'),
-        h('p', { class: 'lede' }, 'Add the names, set who must not draw whom, and hand out private links.'),
-        h('a', { class: 'btn', href: '#new' }, 'Create a room'),
+        h('h1', {}, t('hero1'), h('br'), t('hero2')),
+        h('p', { class: 'lede' }, t('lede')),
+        h('a', { class: 'btn', href: '#new' }, t('create')),
       ),
       rooms.length > 0 && h('section', {},
-        h('h3', {}, 'Your rooms'),
+        h('h3', {}, t('yourRooms')),
         h('ul', { class: 'list' }, rooms.map((room) =>
           h('li', {},
             h('a', { class: 'room', href: '#admin=' + room.id }, room.title),
-            h('span', { class: 'muted small' }, room.personal.length + ' people'),
+            h('span', { class: 'muted small' }, t('people', { n: room.personal.length })),
           ))),
       ),
       h('section', {},
-        h('h3', {}, 'How it works'),
-        h('ol', { class: 'steps' },
-          h('li', {}, 'The draw happens in your browser and is never shown to you.'),
-          h('li', {}, 'Each person gets their own link. Only that link can decrypt their pick.'),
-          h('li', {}, 'Everyone guesses who gives to whom in the shared room.'),
-          h('li', {}, 'After the gifts, you post the reveal link: the full graph and the scores.'),
-        ),
+        h('h3', {}, t('how')),
+        h('ol', { class: 'steps' }, ['how1', 'how2', 'how3', 'how4'].map((key) => h('li', {}, t(key)))),
       ),
     );
   }
 
   // ---------- Create ----------
 
-  const draft = { title: '', names: [], rules: [], noMutual: false, error: '' };
+  const emptyDraft = () => ({
+    title: '', budget: '', date: '', note: '', names: [], wishes: [], rules: [], noMutual: false, error: '',
+  });
+  let draft = emptyDraft();
 
   function viewNew() {
-    const titleInput = h('input', {
-      type: 'text',
-      placeholder: 'Christmas 2026',
-      maxlength: 60,
-      value: draft.title,
-      oninput: (e) => (draft.title = e.target.value),
-    });
+    const field = (key, labelKey, attrs) => h('label', { class: 'field' },
+      h('span', {}, t(labelKey)),
+      h('input', {
+        type: 'text',
+        value: draft[key],
+        oninput: (e) => (draft[key] = e.target.value),
+        ...attrs,
+      }));
 
     const nameInput = h('input', {
       type: 'text',
-      placeholder: 'Name',
+      placeholder: t('namePh'),
+      'aria-label': t('namePh'),
       maxlength: 200,
       enterkeyhint: 'done',
+      'data-name-input': true,
       onkeydown: (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
@@ -414,30 +537,32 @@
       for (const name of incoming) {
         if (draft.names.length >= MAX_PEOPLE) break;
         if (draft.names.some((x) => x.toLowerCase() === name.toLowerCase())) {
-          draft.error = `"${name}" is already on the list. Names must be different.`;
+          draft.error = t('dupe', { name });
           continue;
         }
         draft.names.push(name);
+        draft.wishes.push('');
       }
+      keepScroll = true;
       viewNew();
       app.querySelector('[data-name-input]')?.focus();
     }
-    nameInput.setAttribute('data-name-input', '');
 
     function removeName(index) {
       draft.names.splice(index, 1);
+      draft.wishes.splice(index, 1);
       draft.rules = draft.rules
         .filter((r) => r.g !== index && r.r !== index)
         .map((r) => ({ g: r.g > index ? r.g - 1 : r.g, r: r.r > index ? r.r - 1 : r.r }));
       draft.error = '';
+      keepScroll = true;
       viewNew();
     }
 
-    const option = (value, label) => h('option', { value }, label);
-    const giverSelect = h('select', { 'aria-label': 'Giver' },
-      draft.names.map((name, i) => option(i, name)));
-    const recipientSelect = h('select', { 'aria-label': 'Recipient' },
-      draft.names.map((name, i) => option(i, name)));
+    const giverSelect = h('select', { 'aria-label': t('giver') },
+      draft.names.map((name, i) => h('option', { value: i }, name)));
+    const recipientSelect = h('select', { 'aria-label': t('recipient') },
+      draft.names.map((name, i) => h('option', { value: i }, name)));
     if (draft.names.length > 1) recipientSelect.value = '1';
     const bothWays = h('input', { type: 'checkbox' });
 
@@ -446,62 +571,94 @@
       const r = Number(recipientSelect.value);
       draft.error = '';
       if (g === r) {
-        draft.error = 'Nobody draws themselves anyway.';
+        draft.error = t('selfRule');
       } else {
         const pairs = bothWays.checked ? [[g, r], [r, g]] : [[g, r]];
         for (const [a, b] of pairs) {
           if (!draft.rules.some((x) => x.g === a && x.r === b)) draft.rules.push({ g: a, r: b });
         }
       }
+      keepScroll = true;
       viewNew();
     }
 
     async function submit() {
-      const title = draft.title.trim() || 'Secret Santa';
+      keepScroll = true;
       if (draft.names.length < 3) {
-        draft.error = 'Add at least 3 people.';
+        draft.error = t('min3');
         return viewNew();
       }
-      const forbidden = new Set(draft.rules.map((r) => r.g + '>' + r.r));
-      const room = await createRoom(title, draft.names, forbidden, draft.noMutual);
+      const setup = {
+        title: draft.title.trim() || t('brand'),
+        budget: draft.budget.trim(),
+        date: draft.date,
+        note: draft.note.trim(),
+        names: [...draft.names],
+        wishes: draft.wishes.map((w) => w.trim()),
+        rules: draft.rules.map((r) => ({ ...r })),
+        noMutual: draft.noMutual,
+      };
+      const room = await createRoom(setup);
       if (!room) {
-        draft.error = 'No draw fits these rules. Remove a restriction and try again.';
+        draft.error = t('noDraw');
         return viewNew();
       }
       store.set('rooms', [room, ...store.get('rooms', [])]);
-      Object.assign(draft, { title: '', names: [], rules: [], noMutual: false, error: '' });
+      draft = emptyDraft();
+      keepScroll = false;
       location.hash = 'admin=' + room.id;
     }
 
     show(
       h('section', {},
-        h('div', { class: 'eyebrow' }, 'New room'),
-        h('h2', {}, 'Who is playing?'),
+        h('div', { class: 'eyebrow' }, t('newRoom')),
+        h('h2', {}, t('whoPlays')),
       ),
       h('section', {},
-        h('label', { class: 'field' }, h('span', {}, 'Room name'), titleInput),
-        h('div', { class: 'label' }, 'People'),
+        field('title', 'roomName', { placeholder: t('roomNamePh'), maxlength: 60 }),
+        h('div', { class: 'pair' },
+          field('budget', 'budget', { placeholder: t('budgetPh'), maxlength: 24 }),
+          field('date', 'date', { type: 'date' }),
+        ),
+        field('note', 'note', { placeholder: t('notePh'), maxlength: 140 }),
+        h('div', { class: 'label' }, t('peopleLabel')),
         h('div', { class: 'row' },
           h('div', { class: 'grow' }, nameInput),
-          h('button', { class: 'btn sm ghost', type: 'button', onclick: addNames }, 'Add'),
+          h('button', { class: 'btn sm ghost', type: 'button', onclick: addNames }, t('add')),
         ),
         draft.names.length > 0 && h('ul', { class: 'list' }, draft.names.map((name, i) =>
-          h('li', {},
-            h('span', {}, name),
-            h('button', { class: 'x', type: 'button', 'aria-label': 'Remove ' + name, onclick: () => removeName(i) }, '×'),
+          h('li', { class: 'person' },
+            h('div', { class: 'grow' },
+              h('span', {}, name),
+              h('input', {
+                class: 'wish',
+                type: 'text',
+                placeholder: t('wishPh'),
+                'aria-label': t('wishPh'),
+                maxlength: 80,
+                value: draft.wishes[i],
+                oninput: (e) => (draft.wishes[i] = e.target.value),
+              }),
+            ),
+            h('button', {
+              class: 'x',
+              type: 'button',
+              'aria-label': t('removeName', { name }),
+              onclick: () => removeName(i),
+            }, '×'),
           ))),
       ),
       draft.names.length >= 3 && h('section', {},
-        h('h3', {}, 'Restrictions'),
-        h('p', { class: 'muted small' }, 'Optional. Pick who must not draw whom.'),
+        h('h3', {}, t('restrictions')),
+        h('p', { class: 'muted small' }, t('restrictionsHint')),
         h('div', { class: 'quiz-row' },
           giverSelect,
           h('span', { class: 'arrow' }, '→'),
           recipientSelect,
         ),
-        h('label', { class: 'check' }, bothWays, h('span', {}, 'Block both directions')),
+        h('label', { class: 'check' }, bothWays, h('span', {}, t('bothWays'))),
         h('div', { class: 'actions' },
-          h('button', { class: 'btn sm ghost', type: 'button', onclick: addRule }, 'Add restriction'),
+          h('button', { class: 'btn sm ghost', type: 'button', onclick: addRule }, t('addRule')),
         ),
         draft.rules.length > 0 && h('ul', { class: 'list' }, draft.rules.map((rule, i) =>
           h('li', {},
@@ -509,10 +666,11 @@
             h('button', {
               class: 'x',
               type: 'button',
-              'aria-label': 'Remove restriction',
+              'aria-label': t('removeRule'),
               onclick: () => {
                 draft.rules.splice(i, 1);
                 draft.error = '';
+                keepScroll = true;
                 viewNew();
               },
             }, '×'),
@@ -523,11 +681,11 @@
             checked: draft.noMutual,
             onchange: (e) => (draft.noMutual = e.target.checked),
           }),
-          h('span', {}, 'No swaps: two people never draw each other'),
+          h('span', {}, t('noSwaps')),
         ),
       ),
       h('section', {},
-        h('button', { class: 'btn', type: 'button', onclick: submit }, 'Draw names'),
+        h('button', { class: 'btn', type: 'button', onclick: submit }, t('draw')),
         draft.error && h('p', { class: 'error', role: 'alert' }, draft.error),
       ),
     );
@@ -537,82 +695,98 @@
 
   function viewAdmin(id) {
     const rooms = store.get('rooms', []);
-    const room = rooms.find((x) => x.id === id);
-    if (!room) return viewMissing('This room is not saved on this device.');
+    const saved = rooms.find((x) => x.id === id);
+    if (!saved) return viewMissing(t('notSaved'));
+
+    let room;
+    try {
+      room = decodeRoom(new URLSearchParams(saved.room.split('#')[1]).get('r'));
+    } catch {
+      return viewMissing(t('damaged'));
+    }
 
     const canShare = typeof navigator.share === 'function';
-    const revealSlot = h('div', {});
-    const lazySlot = h('div', {});
+    const hidden = (labelKey, copyKey, url) => {
+      const slot = h('div', {});
+      slot.append(h('button', {
+        class: 'btn sm ghost',
+        type: 'button',
+        onclick: () => slot.replaceChildren(h('div', { class: 'actions' }, copyButton(t(copyKey), url))),
+      }, t(labelKey)));
+      return slot;
+    };
+
+    function redraw() {
+      const setup = saved.setup || {};
+      draft = {
+        ...emptyDraft(),
+        title: saved.title,
+        budget: setup.budget || '',
+        date: setup.date || '',
+        note: setup.note || '',
+        names: saved.personal.map((p) => p.name),
+        wishes: saved.personal.map((_, i) => (setup.wishes && setup.wishes[i]) || ''),
+        rules: (setup.rules || []).map((r) => ({ ...r })),
+        noMutual: Boolean(setup.noMutual),
+      };
+      location.hash = 'new';
+    }
 
     show(
+      roomHeader(room, t('sealedEyebrow')),
       h('section', {},
-        h('div', { class: 'eyebrow' }, 'Drawn and sealed'),
-        h('h2', {}, room.title),
-      ),
-      h('section', {},
-        h('h3', {}, '1. Private links'),
-        h('p', { class: 'muted small' },
-          'Send each link in a private message, yours included. A link decrypts one pick only. ' +
-          'You hold all of them, so opening someone else’s is on your conscience.'),
-        h('ul', { class: 'list' }, room.personal.map((person) =>
-          h('li', {},
+        h('h3', {}, t('privLinks')),
+        h('p', { class: 'muted small' }, t('privHint')),
+        h('ul', { class: 'list' }, saved.personal.map((person) => {
+          const message = t('personalMsg', { name: person.name, title: saved.title });
+          return h('li', {},
             h('span', {}, person.name),
             h('span', { class: 'row' },
               canShare && h('button', {
                 class: 'btn sm ghost',
                 type: 'button',
-                onclick: () => navigator.share({
-                  title: room.title,
-                  text: `${person.name}, your Secret Santa link:`,
-                  url: person.url,
-                }).catch(() => {}),
-              }, 'Share'),
-              copyButton('Copy', person.url),
+                onclick: () => navigator.share({ text: message, url: person.url }).catch(() => {}),
+              }, t('share')),
+              copyButton(t('copy'), message + '\n' + person.url),
             ),
-          ))),
+          );
+        })),
       ),
       h('section', {},
-        h('h3', {}, '2. Room link for the group chat'),
-        h('p', { class: 'muted small' }, 'Shows who is playing and lets everyone guess who gives to whom. Reveals nothing.'),
+        h('h3', {}, t('roomLinkH')),
+        h('p', { class: 'muted small' }, t('roomLinkHint')),
         h('div', { class: 'actions' },
-          copyButton('Copy room link', room.room, ' '),
-          h('a', { class: 'btn sm ghost', href: room.room }, 'Open room'),
+          copyButton(t('copyRoom'), saved.room, ' '),
+          h('a', { class: 'btn sm ghost', href: saved.room }, t('openRoom')),
         ),
       ),
       h('section', {},
-        h('h3', {}, '3. After the gifts'),
-        h('p', { class: 'muted small' }, 'The reveal link opens the full graph and scores everyone’s guesses. Post it when the gifts are given.'),
-        revealSlot,
+        h('h3', {}, t('afterH')),
+        h('p', { class: 'muted small' }, t('afterHint')),
+        hidden('getReveal', 'copyReveal', saved.reveal),
       ),
       h('section', {},
-        h('h3', {}, 'One link for everyone'),
-        h('p', { class: 'muted small' },
-          'Honor system: everyone taps their own name. Anyone can tap any name, so use it only if you trust the group.'),
-        lazySlot,
+        h('h3', {}, t('oneLinkH')),
+        h('p', { class: 'muted small' }, t('oneLinkHint')),
+        hidden('getShared', 'copyShared', saved.pick),
+      ),
+      h('section', {},
+        h('h3', {}, t('redrawH')),
+        h('p', { class: 'muted small' }, t('redrawHint')),
+        h('button', { class: 'btn sm ghost', type: 'button', onclick: redraw }, t('redrawBtn')),
       ),
       h('section', {},
         h('button', {
           class: 'link-btn',
           type: 'button',
           onclick: () => {
-            if (!confirm('Remove this room from this device? The links you already sent keep working.')) return;
+            if (!confirm(t('removeConfirm'))) return;
             store.set('rooms', rooms.filter((x) => x.id !== id));
             location.hash = '';
           },
-        }, 'Remove room from this device'),
+        }, t('removeRoom')),
       ),
     );
-
-    revealSlot.append(h('button', {
-      class: 'btn sm ghost',
-      type: 'button',
-      onclick: () => revealSlot.replaceChildren(h('div', { class: 'actions' }, copyButton('Copy reveal link', room.reveal))),
-    }, 'Get reveal link'));
-    lazySlot.append(h('button', {
-      class: 'btn sm ghost',
-      type: 'button',
-      onclick: () => lazySlot.replaceChildren(h('div', { class: 'actions' }, copyButton('Copy shared link', room.pick))),
-    }, 'Get shared link'));
   }
 
   // ---------- Room ----------
@@ -643,71 +817,79 @@
     return button;
   }
 
-  function roomHeader(room, eyebrow) {
-    return h('section', {},
-      h('div', { class: 'eyebrow' }, eyebrow),
-      h('h2', {}, room.t),
-    );
-  }
-
   // Drop the key from the address bar so the pick cannot be reopened from it.
   function stripKey(packed) {
     history.replaceState(null, '', location.pathname + location.search + '#r=' + packed);
   }
 
-  function viewPick(room, packed, giver, loadRecipient) {
+  function viewPick(room, packed, giver, loadPick) {
     const seenKey = `seen.${room.i}.${giver}`;
     const name = room.n[giver];
+    const again = () => viewPick(room, packed, giver, loadPick);
 
     if (store.get(seenKey, false)) {
+      refresh = again;
       return show(
-        roomHeader(room, 'Private link'),
+        roomHeader(room, t('privateLink')),
         h('section', {},
-          h('h3', {}, 'Already opened'),
-          h('p', {}, `${name}’s pick was opened on this device and is now closed.`),
-          h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#r=' + packed }, 'Go to the room')),
+          h('h3', {}, t('alreadyH')),
+          h('p', {}, t('alreadyP', { name })),
+          h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#r=' + packed }, t('goRoom'))),
         ),
       );
     }
 
-    const slot = h('section', {});
-    slot.append(
-      h('h3', {}, 'For ' + name + ' only'),
-      h('p', {}, `If you are not ${name}, close this page. The pick is shown once on this device.`),
-      holdButton('Hold to open', async () => {
-        let recipient;
+    function opened(pick) {
+      refresh = () => opened(pick);
+      show(
+        roomHeader(room, t('privateLink')),
+        h('section', {},
+          h('h3', {}, t('youGive', { name })),
+          h('div', { class: 'pick' }, room.n[pick.recipient]),
+          pick.wish && h('div', { class: 'wish-box' },
+            h('div', { class: 'label' }, t('wishH')),
+            h('p', {}, pick.wish),
+          ),
+          h('p', { class: 'muted small' }, t('remember')),
+          h('div', { class: 'actions' },
+            h('button', { class: 'btn', type: 'button', onclick: () => route() }, t('gotIt')),
+          ),
+        ),
+      );
+    }
+
+    refresh = again;
+    const slot = h('section', {},
+      h('h3', {}, t('forOnly', { name })),
+      h('p', {}, t('forOnlyP', { name })),
+      holdButton(t('holdOpen'), async () => {
+        let pick;
         try {
-          recipient = await loadRecipient();
+          pick = await loadPick();
         } catch {
-          return slot.replaceChildren(h('p', { class: 'error' }, 'This link is damaged. Ask the organizer for a new one.'));
+          return slot.replaceChildren(h('p', { class: 'error' }, t('damagedAsk')));
         }
         store.set(seenKey, true);
         store.set('me.' + room.i, giver);
         stripKey(packed);
-        slot.replaceChildren(
-          h('h3', {}, name + ', you give a gift to'),
-          h('div', { class: 'pick' }, room.n[recipient]),
-          h('p', { class: 'muted small' }, 'Remember it. Once you leave, this device will not show it again.'),
-          h('div', { class: 'actions' },
-            h('button', { class: 'btn', type: 'button', onclick: () => route() }, 'Got it, hide'),
-          ),
-        );
+        opened(pick);
       }),
     );
-    show(roomHeader(room, 'Private link'), slot);
+    show(roomHeader(room, t('privateLink')), slot);
   }
 
   function viewChoose(room, packed, perm) {
+    refresh = () => viewChoose(room, packed, perm);
     show(
-      roomHeader(room, 'Shared link'),
+      roomHeader(room, t('sharedLink')),
       h('section', {},
-        h('h3', {}, 'Who are you?'),
-        h('p', { class: 'muted small' }, 'Tap your own name only.'),
+        h('h3', {}, t('whoAreYou')),
+        h('p', { class: 'muted small' }, t('tapOwn')),
         h('div', { class: 'who' }, room.n.map((name, i) =>
           h('button', {
             type: 'button',
             disabled: store.get(`seen.${room.i}.${i}`, false),
-            onclick: () => viewPick(room, packed, i, async () => perm[i]),
+            onclick: () => viewPick(room, packed, i, async () => ({ recipient: perm[i], wish: '' })),
           }, name))),
       ),
     );
@@ -718,21 +900,21 @@
     const me = store.get('me.' + room.i, -1);
     const saved = store.get('guess.' + room.i, []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
-    const status = h('p', { class: 'muted small' }, 'Saved on this device. Scored when the reveal link is opened here.');
+    const status = h('p', { class: 'muted small' }, t('guessSaved'));
 
     return h('section', {},
-      h('h3', {}, 'Guess who gives to whom'),
+      h('h3', {}, t('guessH')),
       room.n.map((name, g) => {
         if (g === me) return null;
         const select = h('select', {
-          'aria-label': name + ' gives to',
+          'aria-label': t('givesTo', { name }),
           onchange: (e) => {
             guesses[g] = Number(e.target.value);
             store.set('guess.' + room.i, guesses);
-            status.textContent = 'Saved.';
+            status.textContent = t('saved');
           },
         },
-          h('option', { value: -1 }, 'no guess'),
+          h('option', { value: -1 }, t('noGuess')),
           room.n.map((other, r) => (r === g ? null : h('option', { value: r }, other))),
         );
         select.value = String(guesses[g]);
@@ -748,10 +930,10 @@
 
   function viewSealed(room) {
     show(
-      roomHeader(room, 'Room · ' + room.n.length + ' people'),
+      roomHeader(room, t('roomEyebrow', { people: t('people', { n: room.n.length }) })),
       h('section', {},
-        h('h3', {}, 'Sealed'),
-        h('p', { class: 'muted small' }, 'Open your private link to see your pick. The arrows appear when the organizer posts the reveal link.'),
+        h('h3', {}, t('sealedH')),
+        h('p', { class: 'muted small' }, t('sealedP')),
         graph(room.n, null),
       ),
       quizSection(room),
@@ -759,25 +941,25 @@
   }
 
   function viewRevealed(room, perm) {
+    refresh = () => viewRevealed(room, perm);
     const n = room.n.length;
     const me = store.get('me.' + room.i, -1);
     const guesses = store.get('guess.' + room.i, []);
     const scored = [];
     for (let g = 0; g < n; g++) {
-      if (g !== me && Number.isInteger(guesses[g]) && guesses[g] >= 0) scored.push(g);
+      if (g !== me && Number.isInteger(guesses[g]) && guesses[g] >= 0 && guesses[g] < n) scored.push(g);
     }
     const hits = scored.filter((g) => guesses[g] === perm[g]).length;
-    const summary = `Secret Santa "${room.t}": I guessed ${hits} of ${scored.length}.`;
 
     show(
-      roomHeader(room, 'Revealed'),
+      roomHeader(room, t('revealed')),
       h('section', {},
-        h('h3', {}, 'Who gave to whom'),
+        h('h3', {}, t('whoGave')),
         graph(room.n, perm),
       ),
       scored.length > 0 && h('section', {},
-        h('h3', {}, 'Your guesses'),
-        h('div', { class: 'score' }, hits, h('small', {}, ' of ' + scored.length)),
+        h('h3', {}, t('yourGuesses')),
+        h('div', { class: 'score' }, hits, h('small', {}, ' ' + t('of', { n: scored.length }))),
         h('ul', { class: 'list' }, scored.map((g) => {
           const right = guesses[g] === perm[g];
           return h('li', {},
@@ -789,10 +971,11 @@
               h('span', { class: 'hit' }, room.n[perm[g]]),
             ));
         })),
-        h('div', { class: 'actions' }, copyButton('Copy my score', summary)),
+        h('div', { class: 'actions' },
+          copyButton(t('copyScore'), t('scoreMsg', { title: room.t || t('brand'), hits, n: scored.length }))),
       ),
       h('section', {},
-        h('h3', {}, 'Full list'),
+        h('h3', {}, t('fullList')),
         h('ul', { class: 'list' }, room.n.map((name, g) =>
           h('li', {}, h('span', {}, name, h('span', { class: 'arrow' }, '→'), room.n[perm[g]])))),
       ),
@@ -801,16 +984,16 @@
 
   function viewRevealGate(room, packed, perm) {
     show(
-      roomHeader(room, 'Reveal link'),
+      roomHeader(room, t('revealLink')),
       h('section', {},
-        h('h3', {}, 'Spoiler ahead'),
-        h('p', {}, 'This opens the whole draw: every giver and every recipient. Your guesses lock in.'),
-        holdButton('Hold to reveal everything', () => {
+        h('h3', {}, t('spoilerH')),
+        h('p', {}, t('spoilerP')),
+        holdButton(t('holdReveal'), () => {
           store.set('revealed.' + room.i, perm);
           stripKey(packed);
           viewRevealed(room, perm);
         }),
-        h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#r=' + packed }, 'Not yet')),
+        h('div', { class: 'actions' }, h('a', { class: 'btn ghost', href: '#r=' + packed }, t('notYet'))),
       ),
     );
   }
@@ -818,21 +1001,16 @@
   function viewMissing(text) {
     show(
       h('section', {},
-        h('div', { class: 'eyebrow' }, 'Nothing here'),
+        h('div', { class: 'eyebrow' }, t('nothing')),
         h('h2', {}, text),
-        h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#' }, 'Home')),
+        h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#' }, t('home'))),
       ),
     );
   }
 
-  async function viewRoom(params) {
+  async function viewRoom(params, room) {
     const packed = params.get('r');
-    let room;
-    try {
-      room = decodeRoom(packed);
-    } catch {
-      return viewMissing('This link is damaged.');
-    }
+    if (!room) return viewMissing(t('damaged'));
     const n = room.n.length;
 
     const stored = store.get('revealed.' + room.i, null);
@@ -842,12 +1020,12 @@
       const [indexText, keyText] = params.get('p').split('.');
       const giver = Number(indexText);
       if (!Number.isInteger(giver) || giver < 0 || giver >= n || !keyText) {
-        return viewMissing('This link is damaged.');
+        return viewMissing(t('damaged'));
       }
       return viewPick(room, packed, giver, async () => {
-        const plain = await unseal(fromB64(keyText), fromB64(room.c[giver]));
-        if (plain.length !== 1 || plain[0] >= n || plain[0] === giver) throw new Error('Bad pick');
-        return plain[0];
+        const pick = unpackPick(await unseal(fromB64(keyText), fromB64(room.c[giver])));
+        if (!(pick.recipient < n) || pick.recipient === giver) throw new Error('Bad pick');
+        return pick;
       });
     }
 
@@ -857,7 +1035,7 @@
         perm = Array.from(await unseal(fromB64(params.get('k')), fromB64(room.a)));
         if (!validPerm(perm, n)) throw new Error('Bad draw');
       } catch {
-        return viewMissing('This link is damaged.');
+        return viewMissing(t('damaged'));
       }
       return params.has('pick') ? viewChoose(room, packed, perm) : viewRevealGate(room, packed, perm);
     }
@@ -868,9 +1046,22 @@
   // ---------- Router ----------
 
   function route() {
+    refresh = () => route();
     const hash = location.hash.slice(1);
     const params = new URLSearchParams(hash);
-    if (params.has('r')) return viewRoom(params);
+
+    let room = null;
+    if (params.has('r')) {
+      try {
+        room = decodeRoom(params.get('r'));
+      } catch {
+        room = null;
+      }
+    }
+    lang = pickLang(room && room.l);
+    renderChrome();
+
+    if (params.has('r')) return viewRoom(params, room);
     if (params.has('admin')) return viewAdmin(params.get('admin'));
     if (hash === 'new') return viewNew();
     viewHome();
