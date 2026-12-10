@@ -918,8 +918,6 @@
           return slot.replaceChildren(h('p', { class: 'error' }, t('damagedAsk')));
         }
         store.set(seenKey, true);
-        store.set('me.' + room.i, giver);
-        stripKey(room);
         opened(pick);
       }),
     );
@@ -1103,16 +1101,20 @@
 
   let quizOpen = false;
 
+  // Who is looking is decided by the link in use, never by what was opened here before,
+  // so several people's links can be opened on one device without mixing them up.
   function whoAmI(room) {
-    const opened = store.get('me.' + room.i, -1);
-    const who = opened >= 0 ? opened : store.get('who.' + room.i, -1);
-    return { opened, who: who >= 0 && who < room.n.length ? who : -1 };
+    return { who: Number.isInteger(room.me) ? room.me : -1 };
+  }
+
+  function guessKey(room) {
+    return 'guess.' + room.i + (room.me >= 0 ? '.' + room.me : '');
   }
 
   function quizSection(room) {
     const n = room.n.length;
     const { who } = whoAmI(room);
-    const saved = store.get('guess.' + room.i, []);
+    const saved = store.get(guessKey(room), []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
 
     // Hidden until asked for, so nobody nearby reads the guesses over a shoulder.
@@ -1149,7 +1151,7 @@
           'aria-label': t('givesTo', { name }),
           onchange: (e) => {
             guesses[g] = Number(e.target.value);
-            store.set('guess.' + room.i, guesses);
+            store.set(guessKey(room), guesses);
             card.status.textContent = '';
             redraw();
           },
@@ -1211,7 +1213,7 @@
     refresh = () => viewRevealed(room, perm);
     const n = room.n.length;
     const { who } = whoAmI(room);
-    const saved = store.get('guess.' + room.i, []);
+    const saved = store.get(guessKey(room), []);
     const guesses = Array.from({ length: n }, (_, i) => (Number.isInteger(saved[i]) ? saved[i] : -1));
     const scored = guesses.some((r) => r >= 0 && r < n);
 
@@ -1305,19 +1307,23 @@
     if (!room) return viewMissing(t('damaged'));
     const n = room.n.length;
 
+    room.me = -1;
+    if (params.has('p')) {
+      try {
+        room.me = room.pickGiver(params.get('p'));
+      } catch {
+        room.me = -1;
+      }
+      if (room.me < 0) return viewMissing(t('damaged'));
+      room.link += '&p=' + params.get('p');
+    }
+
     const stored = store.get('revealed.' + room.i, null);
     if (validPerm(stored, n)) return viewRevealed(room, stored);
 
-    if (params.has('p')) {
+    if (room.me >= 0) {
       const token = params.get('p');
-      let giver = -1;
-      try {
-        giver = room.pickGiver(token);
-      } catch {
-        giver = -1;
-      }
-      if (giver < 0) return viewMissing(t('damaged'));
-      return viewPick(room, giver, () => room.loadPick(token));
+      return viewPick(room, room.me, () => room.loadPick(token));
     }
 
     if (params.has('k') && !params.has('pick')) {
