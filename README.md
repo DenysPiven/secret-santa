@@ -4,21 +4,20 @@ A static Secret Santa site. No server, no accounts.
 
 ## How it works
 
-1. The organizer creates a room: names, optional budget, exchange date, note, restrictions (who must not draw whom) and a "no swaps" rule.
+1. The organizer creates a room: names, the time the graph opens, optional budget, note, restrictions (who must not draw whom) and a "no swaps" rule.
 2. The draw runs in the organizer's browser and is never displayed.
-3. Each person gets a short private link. It carries the room details and only that person's pick, shown once per device. Opened again, it leads to that person's guesses.
-4. Everyone guesses who gives to whom on a graph. Guesses stay on the device, hidden by default, and can be saved as a picture.
-5. After the gifts, the organizer posts the reveal link: the full graph, plus a result picture for each person with right and wrong arrows.
+3. Each person gets one short link. It shows their pick once per device.
+4. Opened again, the same link shows their private guesses on a graph. Guesses stay on the device, hidden by default, and can be saved as a picture.
+5. At the set time the same link opens the full graph, plus a result picture with right and wrong arrows.
 
 The interface is available in Ukrainian and English. A room opens in the organizer's language unless the visitor picked one.
 
 ## Limits of a serverless design
 
-- Picks are masked, not encrypted: a link is the secret. A private link contains nobody else's pick, so participants cannot learn other pairs from their own link.
+- Nothing is encrypted. Every link carries the whole draw in masked form, and the page holds it back until the reveal time. It keeps honest players honest; someone who reads the code can decode it early.
 - "Open once" is enforced per device. Someone who saved the link can open it on another device.
-- The organizer holds every private link and the reveal link. The interface never shows the draw, but nothing technical stops the organizer from opening them.
-- Timed reveal is optional and puts the whole draw (masked) into every link, held back by the page only. Leave the reveal time empty to keep the draw out of participants' links.
-- Everything the organizer needs (private links, reveal link) is stored in the browser that created the room.
+- The organizer holds every link. The interface never shows the draw, but nothing technical stops the organizer from opening them.
+- The list of links is stored in the browser that created the room.
 
 ## Structure
 

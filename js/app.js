@@ -324,8 +324,8 @@
 
     const id = toB64(randomBytes(5));
     const allToken = toB64(mask(id, 'k', perm));
-    // Timed reveal: the draw travels in every link and the page holds it back until the time.
-    const revealAt = setup.reveal ? Math.floor(new Date(setup.reveal).getTime() / 1000) : NaN;
+    // The whole draw travels masked in every link; the page holds it back until the reveal time.
+    const revealAt = Math.floor(new Date(setup.reveal).getTime() / 1000);
     const timed = Number.isFinite(revealAt);
     const roomUrl = baseUrl() + '#s=' + encodeRoom({
       i: id,
@@ -393,27 +393,27 @@
   }
 
   function roomMeta(room) {
+    const locale = lang === 'uk' ? 'uk-UA' : 'en-GB';
     const parts = [];
     if (room.b) parts.push(t('budgetIs', { x: room.b }));
-    const when = daysUntil(room.d);
-    if (when) {
-      parts.push(when.target.toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-GB', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
+    let days = null;
+    if (room.u) {
+      const at = new Date(room.u * 1000);
+      parts.push(t('opensAt', {
+        when: at.toLocaleString(locale, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }),
       }));
-      if (when.days === 0) parts.push(t('today'));
-      else if (when.days > 0) parts.push(t('daysLeft', { n: when.days }));
+      days = daysUntil([at.getFullYear(), at.getMonth() + 1, at.getDate()]
+        .map((x) => String(x).padStart(2, '0')).join('-')).days;
+    } else if (daysUntil(room.d)) {
+      // Rooms made before the single reveal time carry only an exchange date.
+      const when = daysUntil(room.d);
+      parts.push(when.target.toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' }));
+      days = when.days;
     }
-    const opens = room.u && new Date(room.u * 1000).toLocaleString(lang === 'uk' ? 'uk-UA' : 'en-GB', {
-      day: 'numeric',
-      month: 'long',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    if (days === 0) parts.push(t('today'));
+    else if (days > 0) parts.push(t('daysLeft', { n: days }));
     return [
-      parts.length > 0 && h('p', { class: 'meta' }, parts.join(' · ')),
-      opens && h('p', { class: 'note' }, t('opensAt', { when: opens })),
+      parts.length > 0 && h('p', { class: 'meta' }, parts.join(' · ').replace(/^./, (c) => c.toUpperCase())),
       room.m && h('p', { class: 'note' }, room.m),
     ];
   }
@@ -651,10 +651,14 @@
         draft.error = t('min3');
         return viewNew();
       }
+      if (!Number.isFinite(new Date(draft.reveal).getTime())) {
+        draft.error = t('needReveal');
+        return viewNew();
+      }
       const setup = {
         title: draft.title.trim() || t('brand'),
         budget: draft.budget.trim(),
-        date: draft.date,
+        date: '',
         reveal: draft.reveal,
         note: draft.note.trim(),
         names: [...draft.names],
@@ -680,13 +684,10 @@
       ),
       h('section', {},
         field('title', 'roomName', { placeholder: t('roomNamePh'), maxlength: 60 }),
-        h('div', { class: 'pair' },
-          field('budget', 'budget', { placeholder: t('budgetPh'), maxlength: 24 }),
-          field('date', 'date', { type: 'date' }),
-        ),
-        field('note', 'note', { placeholder: t('notePh'), maxlength: 140 }),
         field('reveal', 'revealAt', { type: 'datetime-local' }),
         h('p', { class: 'muted small hint' }, t('revealAtHint')),
+        field('budget', 'budget', { placeholder: t('budgetPh'), maxlength: 24 }),
+        field('note', 'note', { placeholder: t('notePh'), maxlength: 140 }),
         h('div', { class: 'label' }, t('peopleLabel')),
         h('div', { class: 'row' },
           h('div', { class: 'grow' }, nameInput),
@@ -759,8 +760,6 @@
 
     const statusLine = () => h('p', { class: 'status small', role: 'status' });
     const privStatus = statusLine();
-    const roomStatus = statusLine();
-    const revealStatus = statusLine();
 
     // "Christmas" becomes "Christmas v2", then "Christmas v3", so redrawn rooms stay apart.
     function nextVersion(title) {
@@ -801,22 +800,6 @@
           );
         })),
         privStatus,
-      ),
-      h('section', {},
-        h('h3', {}, t('roomLinkH')),
-        h('p', { class: 'muted small' }, t('roomLinkHint')),
-        h('div', { class: 'actions' },
-          copyButton(t('copyRoom'), saved.room, '', () => (roomStatus.textContent = t('linkCopied'))),
-        ),
-        roomStatus,
-      ),
-      h('section', {},
-        h('h3', {}, t('afterH')),
-        h('p', { class: 'muted small' }, t('afterHint')),
-        h('div', { class: 'actions' },
-          copyButton(t('copyReveal'), saved.reveal, '', () => (revealStatus.textContent = t('linkCopied'))),
-        ),
-        revealStatus,
       ),
       h('section', {},
         h('h3', {}, t('redrawH')),
