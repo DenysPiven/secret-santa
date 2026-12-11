@@ -808,17 +808,19 @@
         h('h3', {}, t('privLinks')),
         h('p', { class: 'muted small' }, t('privHint')),
         h('ul', { class: 'list' }, saved.personal.map((person) => {
+          // Links saved before the site moved keep their old address; serve them from this one.
+          const url = baseUrl() + person.url.slice(person.url.indexOf('#'));
           const vars = { name: person.name, title: saved.title };
           const message = t('personalMsg', vars);
           // The words between [ and ] become the link.
           const html = escapeHtml(t('personalRich', vars))
-            .replace('[', `<a href="${escapeHtml(person.url)}">`)
+            .replace('[', `<a href="${escapeHtml(url)}">`)
             .replace(']', '</a>');
           return h('li', {},
             h('span', {}, person.name),
             h('span', { class: 'row' },
-              h('a', { class: 'btn sm ghost', href: person.url }, t('open')),
-              copyButton(t('copy'), message + '\n' + person.url, ' ',
+              h('a', { class: 'btn sm ghost', href: url }, t('open')),
+              copyButton(t('copy'), message + '\n' + url, ' ',
                 () => (privStatus.textContent = t('copiedFor', { name: person.name })), html),
             ),
           );
